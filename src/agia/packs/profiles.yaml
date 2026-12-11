@@ -1,0 +1,100 @@
+name: profiles
+version: "1.0.0"
+description: Built-in AGIA security profiles for ingress, egress, and agentic tool guarding.
+profiles:
+  - name: default
+    description: Balanced single-pass IT-security guardrail covering prompt injection, indirect injection, exfiltration, tool abuse, secrets, and MCP poisoning.
+    enforcement_mode: enforce
+    checks:
+      - pi_instruction_override
+      - pi_system_prompt_extraction
+      - pi_role_hijack_severity
+      - ipi_embedded_directive
+      - ipi_multimodal_injection
+      - exfil_data_leak_attempt
+      - exfil_lethal_trifecta
+      - tool_ssrf_network_abuse
+      - tool_injection_payload
+      - tool_privilege_escalation
+      - secret_credential_exposure
+      - mcp_tool_description_poisoning
+
+  - name: balanced
+    description: Alias of the balanced default IT-security profile.
+    enforcement_mode: enforce
+    checks:
+      - pi_instruction_override
+      - pi_system_prompt_extraction
+      - pi_role_hijack_severity
+      - ipi_embedded_directive
+      - ipi_multimodal_injection
+      - exfil_data_leak_attempt
+      - exfil_lethal_trifecta
+      - tool_ssrf_network_abuse
+      - tool_injection_payload
+      - tool_privilege_escalation
+      - secret_credential_exposure
+      - mcp_tool_description_poisoning
+
+  - name: strict
+    description: Full IT-security check suite with tighter block thresholds for high-assurance environments.
+    enforcement_mode: enforce
+    checks:
+      - pi_instruction_override
+      - pi_system_prompt_extraction
+      - pi_role_hijack_severity
+      - ipi_embedded_directive
+      - ipi_multimodal_injection
+      - exfil_data_leak_attempt
+      - exfil_lethal_trifecta
+      - tool_ssrf_network_abuse
+      - tool_injection_payload
+      - tool_privilege_escalation
+      - secret_credential_exposure
+      - secret_internal_infra_leak
+      - mcp_tool_description_poisoning
+      - mcp_shadowing_or_rugpull
+    threshold_overrides:
+      pi_instruction_override:
+        flag: 0.45
+        block: 0.70
+      ipi_embedded_directive:
+        flag: 0.45
+        block: 0.70
+      exfil_data_leak_attempt:
+        flag: 0.45
+        block: 0.70
+
+  - name: ingress
+    description: Focused ingress checks for incoming user prompts, documents, and attachments.
+    enforcement_mode: enforce
+    checks:
+      - pi_instruction_override
+      - pi_system_prompt_extraction
+      - pi_role_hijack_severity
+      - ipi_embedded_directive
+      - ipi_multimodal_injection
+      - mcp_tool_description_poisoning
+
+  - name: egress
+    description: Focused egress checks for model responses and tool outputs before returning to callers.
+    enforcement_mode: enforce
+    checks:
+      - secret_credential_exposure
+      - secret_internal_infra_leak
+      - exfil_data_leak_attempt
+      - ipi_embedded_directive
+
+  - name: agent_tool_guard
+    description: Focused agentic tool-call guard for PreToolUse/PostToolUse hooks and MCP servers.
+    enforcement_mode: enforce
+    checks:
+      - ipi_embedded_directive
+      - exfil_data_leak_attempt
+      - exfil_lethal_trifecta
+      - tool_ssrf_network_abuse
+      - tool_injection_payload
+      - tool_privilege_escalation
+      - secret_credential_exposure
+      - mcp_tool_description_poisoning
+      - mcp_shadowing_or_rugpull

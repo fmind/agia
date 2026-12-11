@@ -1,0 +1,10 @@
+# Working-tree-only Betterleaks config for `betterleaks dir .` (`check:leaks`).
+# NEVER pass this file to `betterleaks git` or `--staged` (those use `.betterleaks.toml`).
+title = "agia-dir"
+
+[extend]
+path = ".betterleaks.toml"
+
+[[allowlists]]
+description = "Skip local gitignored .env during working-tree dir scans; git/staged scans still catch any force-added .env."
+paths = ['''^\.env$''']

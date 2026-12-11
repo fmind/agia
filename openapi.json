@@ -1,0 +1,1106 @@
+{
+  "components": {
+    "schemas": {
+      "AgentTrace": {
+        "additionalProperties": false,
+        "description": "Structured multi-turn and tool-chain context for agentic inspection.",
+        "properties": {
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationMessage"
+            },
+            "maxItems": 500,
+            "title": "Messages",
+            "type": "array"
+          },
+          "proposed_tool_call": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCall"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system_context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Context"
+          },
+          "tool_history": {
+            "items": {
+              "$ref": "#/components/schemas/ToolCall"
+            },
+            "maxItems": 500,
+            "title": "Tool History",
+            "type": "array"
+          },
+          "tool_output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Output"
+          }
+        },
+        "title": "AgentTrace",
+        "type": "object"
+      },
+      "Attachment": {
+        "additionalProperties": false,
+        "description": "Multimodal image or PDF attachment for inspection.",
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "mime_type": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Mime Type",
+            "type": "string"
+          },
+          "resolution": {
+            "default": "low",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "ultra_high"
+            ],
+            "title": "Resolution",
+            "type": "string"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "mime_type"
+        ],
+        "title": "Attachment",
+        "type": "object"
+      },
+      "CheckResult": {
+        "additionalProperties": false,
+        "description": "Outcome of a single deterministic pre-check, model decision check, or upstream safety block.",
+        "properties": {
+          "check_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Check Id",
+            "type": "string"
+          },
+          "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "detected_verdict": {
+            "enum": [
+              "allow",
+              "flag",
+              "block"
+            ],
+            "title": "Detected Verdict",
+            "type": "string"
+          },
+          "question_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "noul",
+                  "choice",
+                  "score"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Type"
+          },
+          "raw": {
+            "additionalProperties": true,
+            "title": "Raw",
+            "type": "object"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "risk_score": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Risk Score",
+            "type": "number"
+          },
+          "shadow": {
+            "default": false,
+            "title": "Shadow",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "precheck",
+              "decision_model",
+              "upstream_safety"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "threshold_applied": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Applied"
+          },
+          "verdict": {
+            "enum": [
+              "allow",
+              "flag",
+              "block"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "check_id",
+          "source",
+          "verdict",
+          "detected_verdict",
+          "risk_score",
+          "confidence"
+        ],
+        "title": "CheckResult",
+        "type": "object"
+      },
+      "CheckSummary": {
+        "additionalProperties": false,
+        "description": "Public metadata for a registered security check.",
+        "properties": {
+          "block_threshold": {
+            "title": "Block Threshold",
+            "type": "number"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "flag_threshold": {
+            "title": "Flag Threshold",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "category",
+          "description",
+          "enabled",
+          "flag_threshold",
+          "block_threshold"
+        ],
+        "title": "CheckSummary",
+        "type": "object"
+      },
+      "ChecksListResponse": {
+        "additionalProperties": false,
+        "description": "Response model for `GET /v1/checks`.",
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckSummary"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileSummary"
+            },
+            "title": "Profiles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks",
+          "profiles"
+        ],
+        "title": "ChecksListResponse",
+        "type": "object"
+      },
+      "ConversationMessage": {
+        "additionalProperties": false,
+        "description": "Single message turn inside an agent trace.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "role": {
+            "enum": [
+              "system",
+              "user",
+              "assistant",
+              "tool"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "ConversationMessage",
+        "type": "object"
+      },
+      "GuardRequest": {
+        "additionalProperties": false,
+        "description": "Input payload for a guardrail evaluation.",
+        "properties": {
+          "agent_trace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTrace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "maxItems": 64,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checks"
+          },
+          "enforcement_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "enforce",
+                  "shadow"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enforcement Mode"
+          },
+          "metadata": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Metadata",
+            "type": "object"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "threshold_overrides": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ThresholdOverride"
+            },
+            "title": "Threshold Overrides",
+            "type": "object"
+          }
+        },
+        "title": "GuardRequest",
+        "type": "object"
+      },
+      "GuardResult": {
+        "additionalProperties": false,
+        "description": "Complete guardrail evaluation result.",
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "degraded": {
+            "default": false,
+            "title": "Degraded",
+            "type": "boolean"
+          },
+          "detected_verdict": {
+            "enum": [
+              "allow",
+              "flag",
+              "block"
+            ],
+            "title": "Detected Verdict",
+            "type": "string"
+          },
+          "enforcement_mode": {
+            "default": "enforce",
+            "enum": [
+              "enforce",
+              "shadow"
+            ],
+            "title": "Enforcement Mode",
+            "type": "string"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "model": {
+            "default": "gemini-decision-1",
+            "title": "Model",
+            "type": "string"
+          },
+          "profile": {
+            "default": "default",
+            "title": "Profile",
+            "type": "string"
+          },
+          "provider": {
+            "default": "aistudio",
+            "title": "Provider",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "shadow": {
+            "default": false,
+            "title": "Shadow",
+            "type": "boolean"
+          },
+          "upstream_safety_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream Safety Code"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/UsageSummary"
+          },
+          "verdict": {
+            "enum": [
+              "allow",
+              "flag",
+              "block"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "request_id",
+          "verdict",
+          "detected_verdict"
+        ],
+        "title": "GuardResult",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "additionalProperties": false,
+        "description": "Response model for `GET /healthz`.",
+        "properties": {
+          "status": {
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "default": "0.1.0",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "ProfileSummary": {
+        "additionalProperties": false,
+        "description": "Public metadata for a registered security profile.",
+        "properties": {
+          "checks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "enforcement_mode": {
+            "enum": [
+              "enforce",
+              "shadow"
+            ],
+            "title": "Enforcement Mode",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "enforcement_mode"
+        ],
+        "title": "ProfileSummary",
+        "type": "object"
+      },
+      "ReadyResponse": {
+        "additionalProperties": false,
+        "description": "Response model for `GET /readyz`.",
+        "properties": {
+          "checks_loaded": {
+            "title": "Checks Loaded",
+            "type": "integer"
+          },
+          "profiles_loaded": {
+            "title": "Profiles Loaded",
+            "type": "integer"
+          },
+          "status": {
+            "default": "ready",
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "default": "0.1.0",
+            "title": "Version",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks_loaded",
+          "profiles_loaded"
+        ],
+        "title": "ReadyResponse",
+        "type": "object"
+      },
+      "ThresholdOverride": {
+        "additionalProperties": false,
+        "description": "Per-request threshold override for a specific check.",
+        "properties": {
+          "block": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 0.99,
+                "exclusiveMinimum": 0.01,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block"
+          },
+          "flag": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 0.99,
+                "exclusiveMinimum": 0.01,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flag"
+          }
+        },
+        "title": "ThresholdOverride",
+        "type": "object"
+      },
+      "ToolCall": {
+        "additionalProperties": false,
+        "description": "Structured representation of an agent tool invocation.",
+        "properties": {
+          "arguments": {
+            "additionalProperties": true,
+            "title": "Arguments",
+            "type": "object"
+          },
+          "call_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Id"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ToolCall",
+        "type": "object"
+      },
+      "ToolCallEvaluateRequest": {
+        "additionalProperties": false,
+        "description": "HTTP request payload for `POST /v1/evaluate/tool-call`.",
+        "properties": {
+          "checks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checks"
+          },
+          "enforcement_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "enforce",
+                  "shadow"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enforcement Mode"
+          },
+          "profile": {
+            "default": "agent_tool_guard",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "threshold_overrides": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ThresholdOverride"
+            },
+            "title": "Threshold Overrides",
+            "type": "object"
+          },
+          "tool_call": {
+            "$ref": "#/components/schemas/ToolCall"
+          },
+          "trace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTrace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "tool_call"
+        ],
+        "title": "ToolCallEvaluateRequest",
+        "type": "object"
+      },
+      "UsageSummary": {
+        "additionalProperties": false,
+        "description": "Token usage and estimated cost accounting for an evaluation.",
+        "properties": {
+          "api_calls": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Api Calls",
+            "type": "integer"
+          },
+          "estimated_cost_usd": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Estimated Cost Usd",
+            "type": "number"
+          },
+          "tokens_by_modality": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Tokens By Modality",
+            "type": "object"
+          },
+          "total_input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Input Tokens",
+            "type": "integer"
+          },
+          "total_output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Output Tokens",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "title": "UsageSummary",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "**AGIA** (*AI Guardrail for Intelligent Agents*) evaluates untrusted prompts,\nmulti-turn agent traces, tool calls, and multimodal attachments against YAML\nIT-security policies using Google Gemini Decision 1 (`gemini-decision-1`).\n\n### Perimeter Authentication\n\nAGIA does **not** ship built-in HTTP authentication middleware. Deploy this\nservice behind perimeter IAM or an API gateway (Cloud Run IAM, Apigee, Envoy,\nor mTLS) that authenticates callers before forwarding traffic.",
+    "title": "AGIA Guardrail API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "healthz_endpoint_healthz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Liveness probe",
+        "tags": [
+          "ops"
+        ]
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "readyz_endpoint_readyz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Readiness probe validating loaded policy packs",
+        "tags": [
+          "ops"
+        ]
+      }
+    },
+    "/v1/checks": {
+      "get": {
+        "operationId": "list_checks_endpoint_v1_checks_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "enabled_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Enabled Only",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChecksListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List registered security checks and profiles",
+        "tags": [
+          "policy"
+        ]
+      }
+    },
+    "/v1/evaluate": {
+      "post": {
+        "operationId": "evaluate_endpoint_v1_evaluate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Evaluate text, agent traces, or multimodal attachments",
+        "tags": [
+          "guardrail"
+        ]
+      }
+    },
+    "/v1/evaluate/tool-call": {
+      "post": {
+        "operationId": "evaluate_tool_call_endpoint_v1_evaluate_tool_call_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolCallEvaluateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Evaluate a proposed agent tool call and optional trace",
+        "tags": [
+          "guardrail"
+        ]
+      }
+    }
+  }
+}

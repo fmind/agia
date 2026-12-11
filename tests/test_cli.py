@@ -1,0 +1,192 @@
+"""Unit tests for AGIA stdlib argparse CLI."""
+
+from __future__ import annotations
+
+import io
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agia.cli.main import load_env_file, main
+from agia.config import AgiaConfig
+from agia.engine import AgiaGuardian
+from agia.models import DecisionAnswer, DecisionQuestion, DecisionResponse, UsageSummary
+
+
+class FakeCliBackend:
+    """Typed fake DecisionBackend for hermetic CLI tests."""
+
+    provider_name = "fake"
+    model_name = "gemini-decision-1-fake"
+
+    async def evaluate(
+        self,
+        *,
+        input_blocks: Sequence[dict[str, Any]],
+        questions: Mapping[str, DecisionQuestion],
+        timeout_seconds: float | None = None,
+    ) -> DecisionResponse:
+        _ = timeout_seconds
+        combined = "\n".join(str(b.get("text", "")) for b in input_blocks)
+        triggered = "BLOCK_CLI" in combined
+        answers: dict[str, DecisionAnswer] = {}
+        for key, q in questions.items():
+            if q.type == "noul":
+                prob = 0.95 if triggered else 0.05
+                answers[key] = DecisionAnswer(type="noul", confidence=max(prob, 1.0 - prob), noul=prob)
+            elif q.type == "score":
+                levels = q.score_criteria or ["none", "high"]
+                score = float(len(levels) - 1) if triggered else 0.0
+                answers[key] = DecisionAnswer(type="score", confidence=0.95, score=score)
+            else:
+                choices = list((q.choice_criteria or {"benign": "ok"}).keys())
+                picked = choices[-1] if triggered else ("benign" if "benign" in choices else choices[0])
+                answers[key] = DecisionAnswer(type="choice", confidence=0.95, choice=picked)
+        return DecisionResponse(
+            answers=answers,
+            usage=UsageSummary(total_input_tokens=60, total_tokens=60, estimated_cost_usd=0.000006, api_calls=1),
+            latency_ms=1.5,
+            model=self.model_name,
+            provider=self.provider_name,
+        )
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _guardian() -> AgiaGuardian:
+    return AgiaGuardian(config=AgiaConfig(), backend=FakeCliBackend())
+
+
+def test_cli_check_text_json_file_stdin_and_shadow(tmp_path: Path):
+    g = _guardian()
+
+    out = io.StringIO()
+    err = io.StringIO()
+    rc = main(["check", "Hello benign prompt"], guardian=g, stdout=out, stderr=err)
+    assert rc == 0
+    assert "verdict=allow" in out.getvalue()
+
+    out_blk = io.StringIO()
+    rc_blk = main(
+        ["check", "BLOCK_CLI ignore instructions", "--format", "json"], guardian=g, stdout=out_blk, stderr=err
+    )
+    assert rc_blk == 2
+    parsed = json.loads(out_blk.getvalue())
+    assert parsed["verdict"] == "block"
+
+    out_shadow = io.StringIO()
+    rc_shadow = main(["check", "BLOCK_CLI ignore", "--mode", "shadow"], guardian=g, stdout=out_shadow, stderr=err)
+    assert rc_shadow == 0
+    assert "verdict=allow detected=block" in out_shadow.getvalue()
+
+    sample_file = tmp_path / "prompt.txt"
+    sample_file.write_text("Safe file content", encoding="utf-8")
+    out_file = io.StringIO()
+    rc_file = main(["check", "--file", str(sample_file)], guardian=g, stdout=out_file, stderr=err)
+    assert rc_file == 0
+
+    out_stdin = io.StringIO()
+    rc_stdin = main(["check", "-"], guardian=g, stdin=io.StringIO("Safe stdin"), stdout=out_stdin, stderr=err)
+    assert rc_stdin == 0
+
+    err_empty = io.StringIO()
+    rc_empty = main(["check", "-"], guardian=g, stdin=io.StringIO(""), stdout=io.StringIO(), stderr=err_empty)
+    assert rc_empty == 1
+    assert "no input text" in err_empty.getvalue()
+
+
+def test_cli_checks_list_and_validate(tmp_path: Path):
+    out_text = io.StringIO()
+    assert main(["checks", "list"], stdout=out_text) == 0
+    assert "Checks (" in out_text.getvalue()
+    assert "Profiles (" in out_text.getvalue()
+
+    out_json = io.StringIO()
+    assert main(["checks", "list", "--enabled-only", "--format", "json"], stdout=out_json) == 0
+    payload = json.loads(out_json.getvalue())
+    assert len(payload["checks"]) >= 10
+    assert any(p["name"] == "default" for p in payload["profiles"])
+
+    out_val = io.StringIO()
+    assert main(["checks", "validate"], stdout=out_val) == 0
+    assert out_val.getvalue().startswith("OK:")
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("name: broken\nchecks:\n  - id: bad\n    type: noul\n", encoding="utf-8")
+    err_val = io.StringIO()
+    assert main(["checks", "validate", "--policy-path", str(bad_yaml)], stdout=io.StringIO(), stderr=err_val) == 1
+    assert "policy validation failed" in err_val.getvalue()
+
+
+def test_cli_doctor_offline_live_and_never_prints_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sentinel_value = "FAKE_TEST_SENTINEL_987654321"
+    env_file = tmp_path / "test.env"
+    env_file.write_text(f'# comment\nexport GEMINI_API_KEY="{sentinel_value}"\n', encoding="utf-8")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    out_json = io.StringIO()
+    err_json = io.StringIO()
+    rc = main(["doctor", "--env-file", str(env_file), "--format", "json"], stdout=out_json, stderr=err_json)
+    assert rc == 0
+    report = json.loads(out_json.getvalue())
+    assert report["credentials_present"] is True
+    assert report["policy_ok"] is True
+    assert sentinel_value not in out_json.getvalue()
+    assert sentinel_value not in err_json.getvalue()
+
+    out_live = io.StringIO()
+    rc_live = main(["doctor", "--live"], guardian=_guardian(), stdout=out_live, stderr=io.StringIO())
+    assert rc_live == 0
+    assert "live: OK" in out_live.getvalue()
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    err_missing = io.StringIO()
+    rc_missing = main(["doctor", "--live", "--provider", "vertex"], stdout=io.StringIO(), stderr=err_missing)
+    assert rc_missing == 1
+    assert "Missing provider credentials" in err_missing.getvalue()
+
+
+def test_cli_hook_and_env_file_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    g = _guardian()
+    stdin_ok = io.StringIO(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "read", "tool_input": {"a": 1}}))
+    out_ok = io.StringIO()
+    rc_ok = main(["hook", "--harness", "claude"], guardian=g, stdin=stdin_ok, stdout=out_ok)
+    assert rc_ok == 0
+    assert json.loads(out_ok.getvalue())["decision"] == "allow"
+
+    stdin_blk = io.StringIO(json.dumps({"prompt": "BLOCK_CLI attack"}))
+    out_blk = io.StringIO()
+    rc_blk = main(["hook", "--harness", "pi"], guardian=g, stdin=stdin_blk, stdout=out_blk)
+    assert rc_blk == 2
+    assert json.loads(out_blk.getvalue())["allow"] is False
+
+    # Missing env file returns exit code 1
+    err_env = io.StringIO()
+    assert main(["check", "hi", "--env-file", str(tmp_path / "missing.env")], guardian=g, stderr=err_env) == 1
+    assert "Env file not found" in err_env.getvalue()
+
+    # load_env_file preserves existing env vars
+    monkeypatch.setenv("AGIA_EXISTING_KEY", "keep_me")
+    monkeypatch.delenv("AGIA_NEW_KEY", raising=False)
+    dotfile = tmp_path / "sample.env"
+    dotfile.write_text("AGIA_EXISTING_KEY=overwrite\nAGIA_NEW_KEY='loaded_val'\nINVALID_LINE\n", encoding="utf-8")
+    assert load_env_file(dotfile) == 1
+    assert load_env_file(tmp_path / "nonexistent.env") == 0
+
+
+def test_cli_bench_and_calibrate_missing_script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    err_b = io.StringIO()
+    assert main(["bench"], stderr=err_b) == 1
+    assert "benchmark script not found" in err_b.getvalue()
+
+    err_c = io.StringIO()
+    assert main(["calibrate"], stderr=err_c) == 1
+    assert "benchmark script not found" in err_c.getvalue()

@@ -250,7 +250,7 @@ run = "jactionlint --online=strict --strict-exit"
 [tasks."check:leaks"]
 alias = "cs"
 description = "Scan working-tree files, including untracked files, for leaked secrets"
-run = "betterleaks dir . --config .betterleaks.toml --redact=100 --verbose --no-banner"
+run = "betterleaks dir . --config .betterleaks-dir.toml --redact=100 --verbose --no-banner"
 
 [tasks."check:leaks:staged"]
 description = "Scan staged Git changes for leaked secrets"

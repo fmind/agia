@@ -1,0 +1,30 @@
+# Docs: https://allurereport.org/docs/v3/
+# Pure YAML + CEL Allure 3 config for opt-in HTML acceptance reports (zero JS/TS deps).
+name: AGIA Acceptance Report
+output: .cache/allure-report
+hideLabels: ["host", "thread", "framework", "language", "package"]
+plugins:
+  awesome:
+    options:
+      singleFile: true
+      groupBy: ["feature", "story"]
+categories:
+  rules:
+    - name: SLA Budget Breaches
+      matchers:
+        statuses: ["failed"]
+        labels:
+          tag: "sla"
+    - name: Acceptance Regressions
+      matchers:
+        statuses: ["failed"]
+    - name: Harness / Setup Errors
+      matchers:
+        statuses: ["broken"]
+qualityGate:
+  rules:
+    - id: implemented-specs
+      maxFailures: 0
+      minTestsCount: 1
+      filter: >-
+        ${{ !test.labels.exists(l, l.name == 'tag' && l.value == 'wip') }}

@@ -1,0 +1,34 @@
+# Docs: https://docs.docker.com/build/building/context/#dockerignore-files
+
+**/.agents
+**/.cache
+**/.claude
+**/.gemini
+**/.git
+**/.pytest_cache
+**/.ruff_cache
+**/.terraform
+**/.ty_cache
+**/.venv
+**/__pycache__
+**/*.py[co]
+**/*.db
+**/*.log
+**/*.tfplan
+**/*.tfstate
+**/*.tfstate.*
+**/.coverage*
+.python-version
+/benchmarks
+/build
+/dist
+/docs
+/htmlcov
+/site
+/tests
+/.github
+tmp
+**/.env*
+!**/.env.example
+# Generated Workload Identity Federation credentials must not enter build layers.
+**/gha-creds-*.json

@@ -161,17 +161,14 @@ known_first_party = ["agia"]
 
 [tool.deptry.per_rule_ignores]
 # `agia` is a self-referential `[all]` extra; `granian` is invoked as an ASGI server CLI.
-# Optional extra packages (`api`, `mcp`, `telemetry`, `bench`) are implemented in Wave 2/3.
+# `opentelemetry-api` is lazily imported via `importlib.import_module("opentelemetry.trace")`.
+# `datasets` and `httpx2` are used by tests and the Wave 3 benchmark runner under `benchmarks/`.
 DEP002 = [
   "agia",
   "datasets",
-  "fastapi",
   "granian",
   "httpx2",
-  "mcp",
   "opentelemetry-api",
-  "pydantic-settings",
-  "starlette",
 ]
 
 [tool.deptry.package_module_name_map]
@@ -193,6 +190,7 @@ unused-type-ignore-comment = "error"
 [tool.pytest]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = ["-ra", "--disable-socket", "--allow-unix-socket"]
 filterwarnings = ["error"]
 markers = [
