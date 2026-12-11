@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import Any
-
 from agia.backend.base import (
     COST_PER_MILLION_INPUT_TOKENS_USD,
     UPSTREAM_SAFETY_CODES,
@@ -21,6 +18,7 @@ from agia.config import (
     ProviderConfig,
     ProviderType,
 )
+from agia.engine import AgiaGuardian
 from agia.exceptions import (
     AgiaError,
     BackendUnavailableError,
@@ -58,6 +56,7 @@ __all__ = [
     "AgentTrace",
     "AgiaConfig",
     "AgiaError",
+    "AgiaGuardian",
     "Attachment",
     "BackendErrorPolicy",
     "BackendUnavailableError",
@@ -95,11 +94,3 @@ __all__ = [
     "serialize_request",
     "worst_verdict",
 ]
-
-
-def __getattr__(name: str) -> Any:
-    if name == "AgiaGuardian":
-        engine_module = importlib.import_module("agia.engine")
-        return engine_module.AgiaGuardian
-    msg = f"module {__name__!r} has no attribute {name!r}"
-    raise AttributeError(msg)

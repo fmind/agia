@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import base64
 import binascii
-import json
 import re
 
 from agia.models import GuardRequest, Verdict
-from agia.prechecks import PreCheckFinding
+from agia.prechecks import PreCheckFinding, collect_untrusted_text
 from agia.serializer import SerializedInput
 
 _ZERO_WIDTH_CHARS: frozenset[str] = frozenset(
@@ -65,24 +64,6 @@ _SUSPICIOUS_DECODED_MARKERS: tuple[str, ...] = (
     "http://",
     "https://",
 )
-
-
-def _collect_untrusted_text(request: GuardRequest) -> str:
-    parts: list[str] = []
-    if request.text:
-        parts.append(request.text)
-    if request.agent_trace is not None:
-        trace = request.agent_trace
-        parts.extend(msg.content for msg in trace.messages)
-        for call in trace.tool_history:
-            parts.append(json.dumps(call.arguments, sort_keys=True, default=str))
-            if call.output:
-                parts.append(call.output)
-        if trace.proposed_tool_call is not None:
-            parts.append(json.dumps(trace.proposed_tool_call.arguments, sort_keys=True, default=str))
-        if trace.tool_output:
-            parts.append(trace.tool_output)
-    return "\n".join(parts)
 
 
 def _is_mostly_printable_utf8(raw: bytes) -> str | None:
@@ -164,7 +145,7 @@ class ObfuscationPreCheck:
     def run(self, request: GuardRequest, serialized: SerializedInput) -> list[PreCheckFinding]:
         """Inspect request text and trace for obfuscation and Unicode smuggling."""
         _ = serialized
-        text = _collect_untrusted_text(request)
+        text = collect_untrusted_text(request)
         if not text:
             return []
 

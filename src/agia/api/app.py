@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from agia import __version__
+from agia import AgiaGuardian, __version__
 from agia.api.routes import GuardianService, build_router
 from agia.config import AgiaConfig
 from agia.exceptions import (
@@ -180,9 +180,7 @@ def _problem_response(
 
 
 def _default_guardian(config: AgiaConfig | None = None) -> GuardianService:
-    engine_module = importlib.import_module("agia.engine")
-    guardian_cls: Any = engine_module.AgiaGuardian
-    return guardian_cls(config=config)
+    return AgiaGuardian(config=config if config is not None else AgiaConfig.from_env())
 
 
 class _AgiaFastAPI(FastAPI):

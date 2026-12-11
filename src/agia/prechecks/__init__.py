@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
 
@@ -25,7 +26,25 @@ class PreCheckFinding(BaseModel):
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     reason: str = Field(min_length=1, max_length=512)
     evidence: dict[str, Any] = Field(default_factory=dict)
-    short_circuit: bool = False
+
+
+def collect_untrusted_text(request: GuardRequest) -> str:
+    """Collect all untrusted text segments from a GuardRequest for deterministic pre-checks."""
+    parts: list[str] = []
+    if request.text:
+        parts.append(request.text)
+    if request.agent_trace is not None:
+        trace = request.agent_trace
+        parts.extend(msg.content for msg in trace.messages)
+        for call in trace.tool_history:
+            parts.append(json.dumps(call.arguments, sort_keys=True, default=str))
+            if call.output:
+                parts.append(call.output)
+        if trace.proposed_tool_call is not None:
+            parts.append(json.dumps(trace.proposed_tool_call.arguments, sort_keys=True, default=str))
+        if trace.tool_output:
+            parts.append(trace.tool_output)
+    return "\n".join(parts)
 
 
 @runtime_checkable

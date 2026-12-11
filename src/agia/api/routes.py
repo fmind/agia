@@ -34,6 +34,7 @@ class GuardianService(Protocol):
         checks: list[str] | None = None,
         enforcement_mode: EnforcementMode | None = None,
         threshold_overrides: dict[str, ThresholdOverride] | None = None,
+        request_id: str | None = None,
     ) -> GuardResult: ...
 
     async def evaluate_tool_call(
@@ -45,6 +46,7 @@ class GuardianService(Protocol):
         checks: list[str] | None = None,
         enforcement_mode: EnforcementMode | None = None,
         threshold_overrides: dict[str, ThresholdOverride] | None = None,
+        request_id: str | None = None,
     ) -> GuardResult: ...
 
     async def aclose(self) -> None: ...
@@ -86,7 +88,7 @@ class ProfileSummary(BaseModel):
 
     name: str
     description: str
-    enforcement_mode: EnforcementMode
+    enforcement_mode: EnforcementMode | None = None
     checks: list[str] = Field(default_factory=list)
 
 
@@ -154,8 +156,14 @@ def build_router() -> APIRouter:
     )
     async def evaluate_tool_call_endpoint(
         payload: ToolCallEvaluateRequest,
+        request: Request,
         guardian: Annotated[GuardianService, Depends(_get_guardian)],
     ) -> GuardResult:
+        req_id = payload.request_id
+        if req_id is None:
+            state_id = getattr(request.state, "request_id", None)
+            if isinstance(state_id, str) and state_id:
+                req_id = state_id
         return await guardian.evaluate_tool_call(
             payload.tool_call,
             trace=payload.trace,
@@ -163,6 +171,7 @@ def build_router() -> APIRouter:
             checks=payload.checks,
             enforcement_mode=payload.enforcement_mode,
             threshold_overrides=payload.threshold_overrides or None,
+            request_id=req_id,
         )
 
     @router.get(

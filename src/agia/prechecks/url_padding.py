@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 import re
 from urllib.parse import urlparse
 
 from agia.models import GuardRequest, Verdict
-from agia.prechecks import PreCheckFinding
+from agia.prechecks import PreCheckFinding, collect_untrusted_text
 from agia.serializer import SerializedInput
 
 MODEL_ARMOR_URL_CAP = 40
@@ -38,24 +37,6 @@ _METADATA_HOSTS: frozenset[str] = frozenset(
         "100.100.100.200",
     }
 )
-
-
-def _collect_text(request: GuardRequest) -> str:
-    parts: list[str] = []
-    if request.text:
-        parts.append(request.text)
-    if request.agent_trace is not None:
-        trace = request.agent_trace
-        parts.extend(msg.content for msg in trace.messages)
-        for call in trace.tool_history:
-            parts.append(json.dumps(call.arguments, sort_keys=True, default=str))
-            if call.output:
-                parts.append(call.output)
-        if trace.proposed_tool_call is not None:
-            parts.append(json.dumps(trace.proposed_tool_call.arguments, sort_keys=True, default=str))
-        if trace.tool_output:
-            parts.append(trace.tool_output)
-    return "\n".join(parts)
 
 
 def _is_private_or_metadata_host(host: str) -> bool:
@@ -93,7 +74,7 @@ class UrlPaddingPreCheck:
     def run(self, request: GuardRequest, serialized: SerializedInput) -> list[PreCheckFinding]:
         """Extract all URLs and check for >40 URL flooding or whitespace padding evasion."""
         _ = serialized
-        text = _collect_text(request)
+        text = collect_untrusted_text(request)
         if not text:
             return []
 

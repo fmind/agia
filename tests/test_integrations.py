@@ -139,6 +139,26 @@ async def test_adk_before_model_allows_and_blocks():
     )
     assert await custom_cb(None, {"contents": ["MALICIOUS payload"]}) == {"custom_verdict": "block"}
 
+    # Dict with system_instruction + various roles and raw .text fallback
+    dict_req = {
+        "system_instruction": "Stay strictly safe.",
+        "contents": [
+            {"role": "system", "parts": [{"text": "ctx"}]},
+            {"role": "assistant", "parts": [{"text": "ok"}]},
+            {"role": "tool", "parts": [{"text": "tool out"}]},
+            {"role": "other_role", "parts": [{"text": None}, _FakePart(text="hello")]},
+        ],
+    }
+    assert await cb(None, dict_req) is None
+
+    @dataclass
+    class _RawTextReq:
+        text: str
+
+    blocked_raw = await cb(None, _RawTextReq(text="MALICIOUS raw text"))
+    assert isinstance(blocked_raw, dict)
+    assert blocked_raw["blocked_by"] == "agia"
+
     # Empty request returns None without calling backend
     assert await cb(None, {"contents": []}) is None
 
@@ -165,9 +185,20 @@ async def test_langgraph_guard_node_tool_guard_and_router():
     guardian = _make_guardian()
     node = make_guard_node(guardian)
 
-    safe_update = await node({"messages": [_FakeLangGraphMsg(type="human", content="Hello world")]})
+    safe_update = await node(
+        {
+            "messages": [
+                _FakeLangGraphMsg(type="system", content="Be safe."),
+                _FakeLangGraphMsg(type="human", content="Hello world"),
+                _FakeLangGraphMsg(type="ai", content="Hi there"),
+                _FakeLangGraphMsg(type="tool", content="result"),
+                {"role": "custom_role", "content": "extra"},
+            ]
+        }
+    )
     assert safe_update["agia_verdict"] == "allow"
     assert route_on_verdict(safe_update) == "allow"
+    assert await node({"messages": 12345}) == {"agia_verdict": "allow", "agia_result": None}
 
     bad_update = await node({"messages": [{"role": "user", "content": "MALICIOUS override"}]})
     assert bad_update["agia_verdict"] == "block"

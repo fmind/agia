@@ -88,13 +88,20 @@ def _serialize_agent_trace(trace: AgentTrace, nonce: str) -> list[str]:
 def _decode_inline_base64(raw_b64: str) -> bytes:
     cleaned = "".join(raw_b64.split())
     try:
-        return base64.b64decode(cleaned, validate=True)
+        decoded = base64.b64decode(cleaned, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise InputValidationError(
             "Attachment 'data' must be valid base64",
             code="invalid_base64",
             status_code=422,
         ) from exc
+    if not decoded:
+        raise InputValidationError(
+            "Attachment 'data' decoded to empty bytes",
+            code="invalid_base64",
+            status_code=422,
+        )
+    return decoded
 
 
 def _build_attachment_block(

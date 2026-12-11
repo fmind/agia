@@ -99,6 +99,19 @@ def test_serialize_rejects_unsupported_mime_and_pdf_ultra_high_and_bad_base64() 
         )
     assert exc_info.value.code == "invalid_base64"
 
+    with pytest.raises(InputValidationError, match="valid base64") as exc_info:
+        serialize_request(
+            GuardRequest(attachments=[Attachment(mime_type="image/png", data="====")]),
+            LimitsConfig(),
+        )
+    assert exc_info.value.code == "invalid_base64"
+
+    from agia.serializer import _decode_inline_base64
+
+    with pytest.raises(InputValidationError, match="empty bytes") as exc_empty:
+        _decode_inline_base64("")
+    assert exc_empty.value.code == "invalid_base64"
+
 
 def test_serialize_enforces_byte_pdf_inline_attachment_and_token_ceilings() -> None:
     limits = LimitsConfig(

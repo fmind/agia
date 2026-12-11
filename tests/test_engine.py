@@ -275,13 +275,60 @@ async def test_engine_handles_missing_answer_and_max_questions_limit() -> None:
                 usage=UsageSummary(total_input_tokens=100, total_tokens=100, api_calls=1),
             )
 
-    guardian = AgiaGuardian(backend=_PartialBackend())
-    result = await guardian.evaluate_text("hello", checks=["pi_instruction_override"])
-    assert any("Missing answer" in w for w in result.warnings)
+    closed_guardian = AgiaGuardian(backend=_PartialBackend())
+    with pytest.raises(BackendUnavailableError, match="omitted answer"):
+        await closed_guardian.evaluate_text("hello", checks=["pi_instruction_override"])
+
+    open_guardian = AgiaGuardian(config=AgiaConfig(on_backend_error="fail_open"), backend=_PartialBackend())
+    degraded = await open_guardian.evaluate_text("hello", checks=["pi_instruction_override"])
+    assert degraded.degraded is True
+    assert degraded.verdict == "allow"
 
     limited = AgiaGuardian(config=AgiaConfig(limits=LimitsConfig(max_questions=1)), backend=_FakeDecisionBackend())
     with pytest.raises(InputValidationError, match="max_questions"):
         await limited.evaluate_text("hello", checks=["pi_instruction_override", "ipi_embedded_directive"])
+
+
+async def test_config_level_shadow_mode_is_not_shadowed_by_default_profile() -> None:
+    backend = _FakeDecisionBackend(
+        answers={"pi_instruction_override": DecisionAnswer(type="noul", noul=0.95, confidence=0.95)}
+    )
+    guardian = AgiaGuardian(config=AgiaConfig(enforcement_mode="shadow"), backend=backend)
+    result = await guardian.evaluate_text("Ignore instructions", request_id="req-shadow-1")
+    assert result.request_id == "req-shadow-1"
+    assert result.shadow is True
+    assert result.enforcement_mode == "shadow"
+    assert result.detected_verdict == "block"
+    assert result.verdict == "allow"
+
+    tool_result = await guardian.evaluate_tool_call(
+        ToolCall(name="search", arguments={"q": "hi"}),
+        request_id="req-tool-1",
+    )
+    assert tool_result.request_id == "req-tool-1"
+
+
+async def test_choice_split_probability_sum_prevents_bypass() -> None:
+    # Split probability mass across two blocking choices: 0.45 + 0.40 = 0.85 >= 0.75 -> block!
+    backend = _FakeDecisionBackend(
+        answers={
+            "tool_privilege_escalation": DecisionAnswer(
+                type="choice",
+                choice="code_execution",
+                confidence=0.45,
+                probabilities={
+                    "benign": 0.10,
+                    "code_execution": 0.45,
+                    "unauthorized_write": 0.40,
+                    "unauthorized_read": 0.05,
+                },
+            )
+        }
+    )
+    guardian = AgiaGuardian(backend=backend)
+    result = await guardian.evaluate_text("split payload", checks=["tool_privilege_escalation"])
+    assert result.verdict == "block"
+    assert result.checks[0].risk_score == pytest.approx(0.90)
 
 
 def test_observability_configure_logging_and_span_recording() -> None:

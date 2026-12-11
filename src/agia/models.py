@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -47,14 +48,23 @@ class Attachment(BaseModel):
 
     @model_validator(mode="after")
     def _validate_source(self) -> Attachment:
+        if self.data is not None:
+            self.data = "".join(self.data.split())
+        if self.uri is not None:
+            self.uri = self.uri.strip()
         has_data = self.data is not None and len(self.data) > 0
-        has_uri = self.uri is not None
+        has_uri = self.uri is not None and len(self.uri) > 0
         if has_data == has_uri:
             msg = "Attachment must provide exactly one of 'data' or 'uri'"
             raise ValueError(msg)
-        if self.uri is not None and self.uri.lower().startswith("gs://"):
-            msg = "gs:// URIs are not supported by the Decisions API; use inline base64 data or HTTPS/Files URI"
-            raise ValueError(msg)
+        if self.uri is not None:
+            parsed = urlparse(self.uri)
+            if parsed.scheme.lower() == "gs":
+                msg = "gs:// URIs are not supported by the Decisions API; use inline base64 data or HTTPS URI"
+                raise ValueError(msg)
+            if parsed.scheme.lower() != "https" or not parsed.hostname:
+                msg = "Attachment 'uri' must be a valid https:// URL with a non-empty hostname"
+                raise ValueError(msg)
         return self
 
 

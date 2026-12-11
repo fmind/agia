@@ -10,7 +10,7 @@ from typing import Any, Self
 
 from agia.backend.base import DecisionBackend
 from agia.backend.google_genai import GoogleGenAIDecisionBackend
-from agia.config import DECISIONS_MAX_QUESTIONS, AgiaConfig, EnforcementMode
+from agia.config import AgiaConfig, EnforcementMode
 from agia.exceptions import (
     BackendUnavailableError,
     InputValidationError,
@@ -103,21 +103,21 @@ def _score_choice(
 ) -> tuple[Verdict, float]:
     selected = answer.choice or ""
     risky_keys = set(check.block_choices) | set(check.flag_choices)
-    if answer.probabilities and risky_keys:
+    if answer.probabilities:
+        block_prob = min(1.0, max(0.0, sum(answer.probabilities.get(k, 0.0) for k in check.block_choices)))
         risk_score = min(1.0, max(0.0, sum(answer.probabilities.get(k, 0.0) for k in risky_keys)))
-    elif selected in check.block_choices:
-        risk_score = answer.confidence
-    elif selected in check.flag_choices:
-        risk_score = min(answer.confidence, max(flag_t, 0.5))
-    else:
-        risk_score = 0.0
+        if block_prob >= block_t:
+            return "block", risk_score
+        if risk_score >= flag_t:
+            return "flag", risk_score
+        return "allow", risk_score
 
-    selected_prob = answer.probabilities.get(selected, answer.confidence)
     if selected in check.block_choices:
-        return _verdict_from_score(selected_prob, flag_t, block_t), risk_score
-    if selected in check.flag_choices and selected_prob >= flag_t:
-        return "flag", risk_score
-    return "allow", risk_score
+        return _verdict_from_score(answer.confidence, flag_t, block_t), answer.confidence
+    if selected in check.flag_choices:
+        risk_score = min(answer.confidence, max(flag_t, 0.5))
+        return ("flag" if answer.confidence >= flag_t else "allow"), risk_score
+    return "allow", 0.0
 
 
 def _score_answer(
@@ -139,20 +139,6 @@ def _score_answer(
 
     verdict, risk_score = _score_choice(check, answer, flag_t, block_t)
     return verdict, risk_score, raw
-
-
-def _merge_usage(acc: UsageSummary, delta: UsageSummary) -> UsageSummary:
-    merged_modalities = dict(acc.tokens_by_modality)
-    for modality, count in delta.tokens_by_modality.items():
-        merged_modalities[modality] = merged_modalities.get(modality, 0) + count
-    return UsageSummary(
-        total_input_tokens=acc.total_input_tokens + delta.total_input_tokens,
-        total_output_tokens=acc.total_output_tokens + delta.total_output_tokens,
-        total_tokens=acc.total_tokens + delta.total_tokens,
-        tokens_by_modality=merged_modalities,
-        estimated_cost_usd=round(acc.estimated_cost_usd + delta.estimated_cost_usd, 10),
-        api_calls=acc.api_calls + delta.api_calls,
-    )
 
 
 class AgiaGuardian:
@@ -240,7 +226,7 @@ class AgiaGuardian:
             for finding in self._prechecks.run_all(request, serialized)
         ]
 
-    async def _evaluate_decision_chunks(
+    async def _evaluate_decisions(
         self,
         *,
         serialized: SerializedInput,
@@ -249,43 +235,39 @@ class AgiaGuardian:
         resolved_profile: ProfileDefinition | None,
         request_overrides: dict[str, ThresholdOverride],
         is_shadow: bool,
-    ) -> tuple[list[CheckResult], UsageSummary, list[str]]:
+    ) -> tuple[list[CheckResult], UsageSummary]:
         results: list[CheckResult] = []
-        usage = UsageSummary()
-        warnings: list[str] = []
         check_by_id = {check.id: check for check in resolved_checks}
-
-        for idx in range(0, len(decision_questions), DECISIONS_MAX_QUESTIONS):
-            chunk = decision_questions[idx : idx + DECISIONS_MAX_QUESTIONS]
-            response = await self._backend.evaluate(
-                input_blocks=serialized.blocks,
-                questions={q.key: q for q in chunk},
-            )
-            usage = _merge_usage(usage, response.usage)
-            for question in chunk:
-                check_def = check_by_id[question.key]
-                answer = response.answers.get(question.key)
-                if answer is None:
-                    warnings.append(f"Missing answer for check {question.key!r}")
-                    continue
-                flag_t, block_t = _resolve_thresholds(check_def, resolved_profile, request_overrides)
-                detected, risk_score, raw = _score_answer(check_def, answer, flag_t, block_t)
-                check_shadow = is_shadow or (check_def.enforcement_mode == "shadow")
-                results.append(
-                    CheckResult(
-                        check_id=check_def.id,
-                        source="decision_model",
-                        question_type=check_def.type,
-                        verdict="allow" if check_shadow else detected,
-                        detected_verdict=detected,
-                        shadow=check_shadow,
-                        risk_score=risk_score,
-                        confidence=answer.confidence,
-                        raw=raw,
-                        threshold_applied={"flag": flag_t, "block": block_t},
-                    )
+        response = await self._backend.evaluate(
+            input_blocks=serialized.blocks,
+            questions={q.key: q for q in decision_questions},
+        )
+        for question in decision_questions:
+            check_def = check_by_id[question.key]
+            answer = response.answers.get(question.key)
+            if answer is None:
+                raise BackendUnavailableError(
+                    f"Decision backend omitted answer for check {question.key!r}",
+                    retryable=True,
                 )
-        return results, usage, warnings
+            flag_t, block_t = _resolve_thresholds(check_def, resolved_profile, request_overrides)
+            detected, risk_score, raw = _score_answer(check_def, answer, flag_t, block_t)
+            check_shadow = is_shadow or (check_def.enforcement_mode == "shadow")
+            results.append(
+                CheckResult(
+                    check_id=check_def.id,
+                    source="decision_model",
+                    question_type=check_def.type,
+                    verdict="allow" if check_shadow else detected,
+                    detected_verdict=detected,
+                    shadow=check_shadow,
+                    risk_score=risk_score,
+                    confidence=answer.confidence,
+                    raw=raw,
+                    threshold_applied={"flag": flag_t, "block": block_t},
+                )
+            )
+        return results, response.usage
 
     def _finalize_result(
         self,
@@ -362,8 +344,8 @@ class AgiaGuardian:
 
         effective_mode: EnforcementMode = (
             request.enforcement_mode
-            if request.enforcement_mode is not None
-            else (resolved_profile.enforcement_mode if resolved_profile is not None else self._config.enforcement_mode)
+            or (resolved_profile.enforcement_mode if resolved_profile is not None else None)
+            or self._config.enforcement_mode
         )
         is_shadow = effective_mode == "shadow"
 
@@ -391,7 +373,7 @@ class AgiaGuardian:
 
             if decision_questions:
                 try:
-                    model_results, usage, warnings = await self._evaluate_decision_chunks(
+                    model_results, usage = await self._evaluate_decisions(
                         serialized=serialized,
                         resolved_checks=resolved_checks,
                         decision_questions=decision_questions,
@@ -455,6 +437,7 @@ class AgiaGuardian:
         checks: list[str] | None = None,
         enforcement_mode: EnforcementMode | None = None,
         threshold_overrides: dict[str, ThresholdOverride] | None = None,
+        request_id: str | None = None,
     ) -> GuardResult:
         """Convenience helper to evaluate plain text input."""
         request = GuardRequest(
@@ -463,6 +446,7 @@ class AgiaGuardian:
             checks=checks,
             enforcement_mode=enforcement_mode,
             threshold_overrides=threshold_overrides or {},
+            request_id=request_id,
         )
         return await self.evaluate(request)
 
@@ -475,6 +459,7 @@ class AgiaGuardian:
         checks: list[str] | None = None,
         enforcement_mode: EnforcementMode | None = None,
         threshold_overrides: dict[str, ThresholdOverride] | None = None,
+        request_id: str | None = None,
     ) -> GuardResult:
         """Convenience helper to evaluate a proposed agent tool call with optional trace context."""
         merged_trace = (
@@ -488,5 +473,6 @@ class AgiaGuardian:
             checks=checks,
             enforcement_mode=enforcement_mode,
             threshold_overrides=threshold_overrides or {},
+            request_id=request_id,
         )
         return await self.evaluate(request)

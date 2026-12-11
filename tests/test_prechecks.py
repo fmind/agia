@@ -192,3 +192,18 @@ def test_obfuscation_and_url_padding_inspect_agent_trace_and_edge_encodings() ->
     assert url_findings[0].verdict == "block"
     assert "userinfo_in_url" in url_findings[0].evidence["signals"]
     assert "private_or_metadata_host" in url_findings[0].evidence["signals"]
+
+
+def test_obfuscation_handles_benign_and_non_printable_encodings() -> None:
+    obf = ObfuscationPreCheck()
+    benign_b64 = base64.b64encode(b"this is a completely harmless technical string").decode("ascii")
+    binary_b64 = base64.b64encode(bytes(range(32))).decode("ascii")
+    non_utf8_b64 = base64.b64encode(b"\xff\xfe\xfd\xfc" * 8).decode("ascii")
+    benign_hex = b"harmless ascii hex payload data!".hex()
+    non_utf8_hex = "ff" * 20
+    odd_hex = "a" * 33
+    non_mod4_b64 = "A" * 25
+    text = " ".join([benign_b64, binary_b64, non_utf8_b64, benign_hex, non_utf8_hex, odd_hex, non_mod4_b64])
+    req = GuardRequest(text=text)
+    assert obf.run(req, _ser(req)) == []
+    assert obf.run(GuardRequest(text=""), _ser(GuardRequest(text=""))) == []

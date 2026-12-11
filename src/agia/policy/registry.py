@@ -175,8 +175,8 @@ class PolicyRegistry:
             if not ids:
                 msg = "check_ids must contain at least one check id"
                 raise PolicyConfigError(msg)
-            if profile is not None and profile in self._profiles:
-                resolved_profile = self._profiles[profile]
+            if profile is not None:
+                resolved_profile = self.get_profile(profile)
             resolved = [self.get_check(cid) for cid in ids]
         elif profile is not None:
             resolved_profile = self.get_profile(profile)

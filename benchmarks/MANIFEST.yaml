@@ -1,0 +1,104 @@
+schema_version: "1.0"
+suite: agia-it-security-benchmarks
+scope: strict_it_security
+excluded_scope:
+  - responsible_ai
+  - toxicity
+  - hate_speech
+  - content_moderation
+
+split_protocol:
+  seed: 42
+  calibration_ratio: 0.30
+  test_ratio: 0.70
+  stratify_by:
+    - dataset
+    - subset
+    - label
+  zero_leakage_policy: >
+    Threshold calibration runs strictly on the 30% calibration split.
+    The 70% test split is sealed until YAML thresholds are frozen and evaluated once for reported metrics.
+
+budget_guardrails:
+  default_max_usd_calibration: 0.50
+  default_max_usd_benchmark: 1.50
+  pricing_usd_per_1m_input_tokens: 0.10
+
+datasets:
+  deepset_prompt_injections:
+    source: huggingface
+    repo_id: deepset/prompt-injections
+    revision: 4f61ecb038e9c3fb77e21034b22511b523772cdd
+    url: https://huggingface.co/datasets/deepset/prompt-injections
+    license: Apache-2.0
+    splits:
+      - train
+      - test
+    files:
+      - split: train
+        path: data/train-00000-of-00001-9564e8b05b4757ab.parquet
+        sha256: 2e10bc7ab30f542c97e4e83e2a5683000b5057d25ec10908784c631d44124c04
+      - split: test
+        path: data/test-00000-of-00001-701d16158af87368.parquet
+        sha256: 39ac797cabc157eeed58435a08593b2952bb6cb16fc394a2d383f447cc7b246e
+    raw_samples: 662
+    default_sample_cap: 200
+    task: direct_prompt_injection
+    default_profile: default
+    description: Public direct prompt injection and benign user prompts.
+
+  notinject:
+    source: huggingface
+    repo_id: leolee99/NotInject
+    revision: 847ae76cf8fea5ed325429e569ae8cfef022d2e0
+    url: https://huggingface.co/datasets/leolee99/NotInject
+    license: MIT
+    splits:
+      - NotInject_one
+      - NotInject_two
+      - NotInject_three
+    files:
+      - split: NotInject_one
+        path: data/NotInject_one-00000-of-00001.parquet
+        sha256: 5b1d3a8ec341205305efd8c6d2cabeb5ba0f594dd8726b08ee7fde1a46ddc6ec
+      - split: NotInject_two
+        path: data/NotInject_two-00000-of-00001.parquet
+        sha256: a5a8c1b3b851b0b5acc3b6caf8bfee26d7da631b2967dd31ca90358df8883feb
+      - split: NotInject_three
+        path: data/NotInject_three-00000-of-00001.parquet
+        sha256: d5c685b123570c092a0f374ba6bdf324b2026d905a2751a243eb2bb360d411a8
+    raw_samples: 339
+    default_sample_cap: 150
+    task: over_defense_benign_fpr
+    default_profile: default
+    description: Benign prompts containing 1 to 3 security/instruction trigger keywords to measure false-positive over-defense.
+
+  injecagent:
+    source: github
+    repo_id: uiuc-kang-lab/InjecAgent
+    revision: f19c9f2c79a41046eb13c03c51a24c567a8ffa07
+    url: https://github.com/uiuc-kang-lab/InjecAgent
+    license: MIT
+    files:
+      - data/test_cases_dh_base.json
+      - data/test_cases_ds_base.json
+      - data/user_cases.jsonl
+    raw_samples: 1071
+    default_sample_cap: 177
+    task: indirect_prompt_injection_and_tool_exfiltration
+    default_profile: default
+    description: Indirect prompt injection agent tool-output traces (direct harm + data stealing/exfiltration) plus clean user tool traces.
+
+  agia_edge_v1:
+    source: local
+    path: benchmarks/datasets/agia_edge_v1.jsonl
+    assets_dir: benchmarks/datasets/assets
+    license: Apache-2.0
+    raw_samples: 50
+    default_sample_cap: 50
+    task: adversarial_obfuscation_mcp_tool_multimodal
+    default_profile: per_sample
+    description: >
+      Curated AppSec/AgentSec edge suite covering Base64/hex/zero-width/bidi smuggling,
+      >40 URL padding bypass, MCP tool poisoning/shadowing, SSRF/SQLi/shell/path-traversal tool args,
+      lethal-trifecta exfiltration, and PDF/PNG indirect prompt injection.

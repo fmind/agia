@@ -622,12 +622,19 @@
             "type": "string"
           },
           "enforcement_mode": {
-            "enum": [
-              "enforce",
-              "shadow"
+            "anyOf": [
+              {
+                "enum": [
+                  "enforce",
+                  "shadow"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Enforcement Mode",
-            "type": "string"
+            "title": "Enforcement Mode"
           },
           "name": {
             "title": "Name",
@@ -636,8 +643,7 @@
         },
         "required": [
           "name",
-          "description",
-          "enforcement_mode"
+          "description"
         ],
         "title": "ProfileSummary",
         "type": "object"

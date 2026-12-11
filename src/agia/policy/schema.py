@@ -180,7 +180,7 @@ class ProfileDefinition(BaseModel):
     name: str
     description: str = ""
     checks: list[str] = Field(min_length=1, max_length=DECISIONS_MAX_QUESTIONS)
-    enforcement_mode: EnforcementMode = "enforce"
+    enforcement_mode: EnforcementMode | None = None
     threshold_overrides: dict[str, ThresholdOverride] = Field(default_factory=dict)
 
     @field_validator("name")

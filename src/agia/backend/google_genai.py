@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import random
+import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import structlog
 from google import genai
+from pydantic import ValidationError
 
 from agia.backend.base import UPSTREAM_SAFETY_CODES, calculate_input_cost_usd
 from agia.config import ProviderConfig
@@ -21,6 +24,11 @@ from agia.models import DecisionAnswer, DecisionQuestion, DecisionResponse, Usag
 logger = structlog.get_logger(__name__)
 
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+_NON_BLOCKING_REASONS: frozenset[str] = frozenset({"", "none", "unspecified", "block_reason_unspecified"})
+_SAFETY_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (code, re.compile(rf"(?<![a-z0-9_]){re.escape(code)}(?![a-z0-9_])"))
+    for code in sorted(UPSTREAM_SAFETY_CODES, key=len, reverse=True)
+)
 
 
 def _extract_status_code(exc: BaseException) -> int | None:
@@ -62,10 +70,24 @@ def _walk_strings(payload: Any) -> list[str]:
     return found
 
 
-def _match_upstream_safety_code(exc: BaseException, status_code: int | None) -> tuple[str | None, str | None]:
-    """Inspect an upstream exception for Decisions API HTTP 400 safety block codes."""
-    if status_code not in (400, None):
-        return None, None
+def _extract_structured_codes(payload: Any) -> list[str]:
+    found: list[str] = []
+    if isinstance(payload, Mapping):
+        for key, value in payload.items():
+            if key in ("code", "reason", "status", "block_reason", "finish_reason") and isinstance(value, str):
+                found.append(value)
+            else:
+                found.extend(_extract_structured_codes(value))
+    elif isinstance(payload, list | tuple):
+        for item in payload:
+            found.extend(_extract_structured_codes(item))
+    return found
+
+
+def _match_upstream_safety_code(exc: BaseException, status_code: int | None) -> str | None:
+    """Inspect an upstream HTTP 400 exception for Decisions API safety block codes."""
+    if status_code != 400:
+        return None
 
     body = _extract_error_body(exc)
     parsed: Any = body
@@ -75,17 +97,17 @@ def _match_upstream_safety_code(exc: BaseException, status_code: int | None) -> 
         except ValueError:
             parsed = body
 
-    candidates = _walk_strings(parsed)
-    for text in candidates:
+    for text in _extract_structured_codes(parsed):
         normalized = text.strip().lower()
         if normalized in UPSTREAM_SAFETY_CODES:
-            return normalized, None
-    for text in candidates:
+            return normalized
+
+    for text in _walk_strings(parsed):
         lowered = text.lower()
-        for code in UPSTREAM_SAFETY_CODES:
-            if code in lowered:
-                return code, None
-    return None, None
+        for code, pattern in _SAFETY_CODE_PATTERNS:
+            if pattern.search(lowered):
+                return code
+    return None
 
 
 def _is_retryable_exception(exc: BaseException, status_code: int | None) -> bool:
@@ -128,48 +150,86 @@ def _parse_usage(raw_usage: Any) -> UsageSummary:
     )
 
 
+def _get_field(obj: Any, name: str, default: Any = None) -> Any:
+    value = obj.get(name, default) if isinstance(obj, Mapping) else getattr(obj, name, default)
+    return default if value is None else value
+
+
+def _to_finite_float(raw: Any, *, field_name: str, minimum: float = 0.0, maximum: float | None = None) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, int | float | str):
+        msg = f"Invalid float value for {field_name}: {raw!r}"
+        raise TypeError(msg)
+    val = float(raw)
+    if not math.isfinite(val):
+        msg = f"Non-finite float value for {field_name}: {raw!r}"
+        raise ValueError(msg)
+    if val < minimum:
+        return minimum
+    if maximum is not None and val > maximum:
+        return maximum
+    return val
+
+
+def _parse_single_answer(key: str, ans: Any) -> DecisionAnswer | None:
+    ans_type = _get_field(ans, "type")
+    if ans_type not in ("noul", "choice", "score"):
+        return None
+    confidence = _to_finite_float(_get_field(ans, "confidence", 0.0), field_name="confidence", maximum=1.0)
+    if ans_type == "noul":
+        noul_raw = _get_field(ans, "noul")
+        if noul_raw is None:
+            msg = f"Missing noul probability for check {key!r}"
+            raise ValueError(msg)
+        return DecisionAnswer(
+            type="noul",
+            confidence=confidence,
+            noul=_to_finite_float(noul_raw, field_name="noul", maximum=1.0),
+        )
+    if ans_type == "choice":
+        choice_raw = _get_field(ans, "choice")
+        if choice_raw is None:
+            msg = f"Missing choice value for check {key!r}"
+            raise ValueError(msg)
+        probs = dict(_get_field(ans, "probabilities", {}))
+        return DecisionAnswer(
+            type="choice",
+            confidence=confidence,
+            choice=str(choice_raw),
+            probabilities={
+                str(k): _to_finite_float(v, field_name=f"probabilities[{k!r}]", maximum=1.0) for k, v in probs.items()
+            },
+        )
+    score_raw = _get_field(ans, "score")
+    if score_raw is None:
+        msg = f"Missing score value for check {key!r}"
+        raise ValueError(msg)
+    probs = dict(_get_field(ans, "probabilities", {}))
+    legend = dict(_get_field(ans, "legend", {}))
+    return DecisionAnswer(
+        type="score",
+        confidence=confidence,
+        score=_to_finite_float(score_raw, field_name="score"),
+        probabilities={
+            str(k): _to_finite_float(v, field_name=f"probabilities[{k!r}]", maximum=1.0) for k, v in probs.items()
+        },
+        legend={str(k): str(v) for k, v in legend.items()},
+    )
+
+
 def _parse_answers(raw_answers: Mapping[str, Any] | None) -> dict[str, DecisionAnswer]:
     parsed: dict[str, DecisionAnswer] = {}
     if not raw_answers:
         return parsed
-    for key, ans in raw_answers.items():
-        ans_type = getattr(ans, "type", None)
-        if ans_type is None and isinstance(ans, Mapping):
-            ans_type = ans.get("type")
-        if ans_type not in ("noul", "choice", "score"):
-            continue
-        confidence = float(ans["confidence"] if isinstance(ans, Mapping) else getattr(ans, "confidence", 0.0))
-        if ans_type == "noul":
-            noul_val = float(ans["noul"] if isinstance(ans, Mapping) else getattr(ans, "noul", 0.0))
-            parsed[key] = DecisionAnswer(type="noul", confidence=confidence, noul=noul_val)
-        elif ans_type == "choice":
-            choice_val = str(ans["choice"] if isinstance(ans, Mapping) else getattr(ans, "choice", ""))
-            probs = dict(
-                ans.get("probabilities", {})
-                if isinstance(ans, Mapping)
-                else (getattr(ans, "probabilities", None) or {})
-            )
-            parsed[key] = DecisionAnswer(
-                type="choice",
-                confidence=confidence,
-                choice=choice_val,
-                probabilities={str(k): float(v) for k, v in probs.items()},
-            )
-        else:
-            score_val = float(ans["score"] if isinstance(ans, Mapping) else getattr(ans, "score", 0.0))
-            probs = dict(
-                ans.get("probabilities", {})
-                if isinstance(ans, Mapping)
-                else (getattr(ans, "probabilities", None) or {})
-            )
-            legend = dict(ans.get("legend", {}) if isinstance(ans, Mapping) else (getattr(ans, "legend", None) or {}))
-            parsed[key] = DecisionAnswer(
-                type="score",
-                confidence=confidence,
-                score=score_val,
-                probabilities={str(k): float(v) for k, v in probs.items()},
-                legend={str(k): str(v) for k, v in legend.items()},
-            )
+    try:
+        for key, ans in raw_answers.items():
+            item = _parse_single_answer(key, ans)
+            if item is not None:
+                parsed[key] = item
+    except (TypeError, ValueError, KeyError, ValidationError) as exc:
+        raise BackendUnavailableError(
+            f"Malformed decision response payload: {exc}",
+            retryable=False,
+        ) from exc
     return parsed
 
 
@@ -248,9 +308,9 @@ class GoogleGenAIDecisionBackend:
                 )
             except Exception as exc:
                 status_code = _extract_status_code(exc)
-                safety_code, safety_detail = _match_upstream_safety_code(exc, status_code)
+                safety_code = _match_upstream_safety_code(exc, status_code)
                 if safety_code is not None:
-                    raise UpstreamSafetyBlockError(safety_code, detail=safety_detail) from exc
+                    raise UpstreamSafetyBlockError(safety_code) from exc
 
                 last_exc = exc
                 last_status = status_code
@@ -281,13 +341,15 @@ class GoogleGenAIDecisionBackend:
 
             prompt_feedback = getattr(raw_response, "prompt_feedback", None)
             if prompt_feedback is not None:
-                block_reason = getattr(prompt_feedback, "block_reason", None)
-                if block_reason is not None and str(block_reason).lower() in UPSTREAM_SAFETY_CODES:
-                    block_msg = getattr(prompt_feedback, "block_reason_message", None)
-                    raise UpstreamSafetyBlockError(
-                        str(block_reason).lower(),
-                        detail=str(block_msg) if block_msg is not None else None,
-                    )
+                raw_reason = getattr(prompt_feedback, "block_reason", None)
+                if raw_reason is not None:
+                    normalized_reason = str(getattr(raw_reason, "value", raw_reason)).strip().lower()
+                    if normalized_reason not in _NON_BLOCKING_REASONS:
+                        block_msg = getattr(prompt_feedback, "block_reason_message", None)
+                        raise UpstreamSafetyBlockError(
+                            normalized_reason,
+                            detail=str(block_msg) if block_msg is not None else None,
+                        )
 
             latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
             answers = _parse_answers(getattr(raw_response, "answers", None))

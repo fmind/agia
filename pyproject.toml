@@ -32,7 +32,6 @@ telemetry = [
   "opentelemetry-api",
 ]
 bench = [
-  "datasets",
   "httpx2>=2.16.2",
 ]
 all = [
@@ -162,10 +161,9 @@ known_first_party = ["agia"]
 [tool.deptry.per_rule_ignores]
 # `agia` is a self-referential `[all]` extra; `granian` is invoked as an ASGI server CLI.
 # `opentelemetry-api` is lazily imported via `importlib.import_module("opentelemetry.trace")`.
-# `datasets` and `httpx2` are used by tests and the Wave 3 benchmark runner under `benchmarks/`.
+# `httpx2` is used by `benchmarks/` and tests outside `src/agia/`.
 DEP002 = [
   "agia",
-  "datasets",
   "granian",
   "httpx2",
   "opentelemetry-api",

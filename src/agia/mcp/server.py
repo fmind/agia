@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -11,8 +10,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.applications import Starlette
 
-from agia import __version__
-from agia.config import AgiaConfig, EnforcementMode
+from agia import AgiaGuardian, __version__
+from agia.config import AgiaConfig
 from agia.exceptions import AgiaError
 from agia.models import AgentTrace, GuardRequest, GuardResult, ToolCall
 from agia.policy.registry import PolicyRegistry
@@ -37,7 +36,6 @@ class _GuardianProtocol(Protocol):
         *,
         profile: str | None = None,
         checks: list[str] | None = None,
-        enforcement_mode: EnforcementMode | None = None,
     ) -> GuardResult: ...
 
     async def evaluate_tool_call(
@@ -47,14 +45,7 @@ class _GuardianProtocol(Protocol):
         trace: AgentTrace | None = None,
         profile: str = "agent_tool_guard",
         checks: list[str] | None = None,
-        enforcement_mode: EnforcementMode | None = None,
     ) -> GuardResult: ...
-
-
-def _default_guardian(config: AgiaConfig | None = None) -> _GuardianProtocol:
-    engine_module = importlib.import_module("agia.engine")
-    guardian_cls: Any = engine_module.AgiaGuardian
-    return guardian_cls(config=config)
 
 
 def build_transport_security(
@@ -88,7 +79,9 @@ def create_mcp_server(
     config: AgiaConfig | None = None,
 ) -> MCPServer:
     """Create a typed MCPServer exposing AGIA guardrail evaluation and inspection tools."""
-    active_guardian = guardian if guardian is not None else _default_guardian(config)
+    active_guardian: _GuardianProtocol = (
+        guardian if guardian is not None else AgiaGuardian(config=config or AgiaConfig.from_env())
+    )
     server = MCPServer(
         name="agia",
         title="AGIA Security Guardrail",
@@ -110,7 +103,6 @@ def create_mcp_server(
         text: str,
         profile: str | None = None,
         checks: list[str] | None = None,
-        enforcement_mode: EnforcementMode | None = None,
     ) -> dict[str, Any]:
         """Evaluate plain text against an AGIA security profile or explicit check list."""
         try:
@@ -118,7 +110,6 @@ def create_mcp_server(
                 text,
                 profile=profile,
                 checks=checks,
-                enforcement_mode=enforcement_mode,
             )
         except AgiaError as exc:
             raise ValueError(str(exc)) from exc
@@ -134,7 +125,6 @@ def create_mcp_server(
         arguments: dict[str, Any] | None = None,
         tool_output: str | None = None,
         profile: str = "agent_tool_guard",
-        enforcement_mode: EnforcementMode | None = None,
     ) -> dict[str, Any]:
         """Evaluate an agent tool invocation or tool output against AGIA security policies."""
         call = ToolCall(name=tool_name, arguments=dict(arguments or {}))
@@ -144,7 +134,6 @@ def create_mcp_server(
                 call,
                 trace=trace,
                 profile=profile,
-                enforcement_mode=enforcement_mode,
             )
         except AgiaError as exc:
             raise ValueError(str(exc)) from exc

@@ -58,10 +58,61 @@ def test_attachment_requires_exactly_one_source_and_rejects_gcs() -> None:
         Attachment(mime_type="image/png", data="AAAA", uri="https://example.com/a.png")
 
     with pytest.raises(ValidationError, match="gs://"):
-        Attachment(mime_type="application/pdf", uri="gs://bucket/doc.pdf")
+        Attachment(mime_type="application/pdf", uri="  gs://bucket/doc.pdf  ")
 
-    valid = Attachment(mime_type="image/png", uri="https://example.com/a.png")
+    with pytest.raises(ValidationError, match="https://"):
+        Attachment(mime_type="image/png", uri="http://example.com/a.png")
+
+    with pytest.raises(ValidationError, match="https://"):
+        Attachment(mime_type="image/png", uri="file:///etc/passwd")
+
+    with pytest.raises(ValidationError, match="https://"):
+        Attachment(mime_type="image/png", uri="https:///no-host.png")
+
+    valid = Attachment(mime_type="image/png", uri="  https://example.com/a.png  ")
     assert valid.resolution == "low"
+    assert valid.uri == "https://example.com/a.png"
+
+    valid_b64 = Attachment(mime_type="image/png", data="  AA AA \n ")
+    assert valid_b64.data == "AAAA"
+
+
+def test_agia_config_from_env() -> None:
+    cfg = AgiaConfig.from_env(
+        {
+            "AGIA_PROVIDER": "vertex",
+            "AGIA_MODEL": "gemini-decision-1",
+            "GOOGLE_CLOUD_PROJECT": "demo-proj",
+            "GOOGLE_CLOUD_LOCATION": "europe-west4",
+            "AGIA_DEFAULT_PROFILE": "strict",
+            "AGIA_ENFORCEMENT_MODE": "shadow",
+            "AGIA_ON_BACKEND_ERROR": "fail_open",
+            "AGIA_POLICY_PATHS": "policies/a.yaml,policies/b.yaml",
+            "AGIA_ENABLE_PRECHECKS": "false",
+            "AGIA_ENABLE_TELEMETRY": "true",
+        }
+    )
+    assert cfg.provider.provider == "vertex"
+    assert cfg.provider.project == "demo-proj"
+    assert cfg.provider.location == "europe-west4"
+    assert cfg.default_profile == "strict"
+    assert cfg.enforcement_mode == "shadow"
+    assert cfg.on_backend_error == "fail_open"
+    assert len(cfg.policy_paths) == 2
+    assert cfg.enable_prechecks is False
+    assert cfg.enable_telemetry is True
+
+    with pytest.raises(ValueError, match="AGIA_PROVIDER"):
+        AgiaConfig.from_env({"AGIA_PROVIDER": "invalid"})
+
+    with pytest.raises(ValueError, match="AGIA_ENFORCEMENT_MODE"):
+        AgiaConfig.from_env({"AGIA_ENFORCEMENT_MODE": "invalid"})
+
+    with pytest.raises(ValueError, match="AGIA_ON_BACKEND_ERROR"):
+        AgiaConfig.from_env({"AGIA_ON_BACKEND_ERROR": "invalid"})
+
+    with pytest.raises(ValueError, match="Invalid boolean"):
+        AgiaConfig.from_env({"AGIA_ENABLE_TELEMETRY": "maybe"})
 
 
 def test_guard_request_requires_content_and_forbids_extra() -> None:

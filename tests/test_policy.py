@@ -148,3 +148,7 @@ def test_policy_registry_rejects_invalid_yaml_missing_path_and_unknown_refs(tmp_
 
     with pytest.raises(PolicyConfigError, match="Unknown profile"):
         reg.get_profile("nope")
+
+    builtin_reg = PolicyRegistry(load_builtins=True)
+    with pytest.raises(PolicyConfigError, match="Unknown profile"):
+        builtin_reg.resolve_checks(profile="nonexistent_profile", check_ids=["pi_instruction_override"])

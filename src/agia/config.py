@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -74,6 +76,27 @@ class LimitsConfig(BaseModel):
         return self
 
 
+def _parse_bool_env(raw: str | None, *, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    lowered = raw.strip().lower()
+    if lowered in {"1", "true", "yes", "on"}:
+        return True
+    if lowered in {"0", "false", "no", "off"}:
+        return False
+    msg = f"Invalid boolean environment value: {raw!r}"
+    raise ValueError(msg)
+
+
+def _parse_policy_paths(raw: str | None) -> tuple[Path, ...]:
+    if raw is None or not raw.strip():
+        return ()
+    tokens: list[str] = []
+    for chunk in raw.split(","):
+        tokens.extend(chunk.split(os.pathsep))
+    return tuple(Path(item.strip()) for item in tokens if item.strip())
+
+
 class AgiaConfig(BaseModel):
     """Top-level AGIA runtime configuration."""
 
@@ -87,3 +110,49 @@ class AgiaConfig(BaseModel):
     policy_paths: tuple[Path, ...] = ()
     enable_prechecks: bool = True
     enable_telemetry: bool = False
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> AgiaConfig:
+        """Build an AgiaConfig from process or explicit environment variables."""
+        source = os.environ if env is None else env
+        provider_raw = (source.get("AGIA_PROVIDER") or "aistudio").strip().lower()
+        if provider_raw not in ("aistudio", "vertex"):
+            msg = f"Unsupported AGIA_PROVIDER value: {provider_raw!r}"
+            raise ValueError(msg)
+
+        model = (source.get("AGIA_MODEL") or DEFAULT_MODEL).strip() or DEFAULT_MODEL
+        raw_api_key = source.get("GEMINI_API_KEY") or source.get("GOOGLE_API_KEY")
+        api_key = SecretStr(raw_api_key) if raw_api_key else None
+        project = (source.get("GOOGLE_CLOUD_PROJECT") or source.get("GCP_PROJECT") or "").strip() or None
+        location = (source.get("GOOGLE_CLOUD_LOCATION") or "us-central1").strip() or "us-central1"
+
+        enforcement_raw = (source.get("AGIA_ENFORCEMENT_MODE") or "enforce").strip().lower()
+        if enforcement_raw not in ("enforce", "shadow"):
+            msg = f"Unsupported AGIA_ENFORCEMENT_MODE value: {enforcement_raw!r}"
+            raise ValueError(msg)
+
+        error_policy_raw = (source.get("AGIA_ON_BACKEND_ERROR") or "fail_closed").strip().lower()
+        if error_policy_raw not in ("fail_closed", "fail_open"):
+            msg = f"Unsupported AGIA_ON_BACKEND_ERROR value: {error_policy_raw!r}"
+            raise ValueError(msg)
+
+        default_profile = (source.get("AGIA_DEFAULT_PROFILE") or "default").strip() or "default"
+        policy_paths = _parse_policy_paths(source.get("AGIA_POLICY_PATHS"))
+        enable_prechecks = _parse_bool_env(source.get("AGIA_ENABLE_PRECHECKS"), default=True)
+        enable_telemetry = _parse_bool_env(source.get("AGIA_ENABLE_TELEMETRY"), default=False)
+
+        return cls(
+            provider=ProviderConfig(
+                provider=provider_raw,
+                model=model,
+                api_key=api_key,
+                project=project,
+                location=location,
+            ),
+            default_profile=default_profile,
+            enforcement_mode=enforcement_raw,
+            on_backend_error=error_policy_raw,
+            policy_paths=policy_paths,
+            enable_prechecks=enable_prechecks,
+            enable_telemetry=enable_telemetry,
+        )

@@ -14,15 +14,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
-from pydantic import SecretStr
-
-from agia import __version__
+from agia import AgiaGuardian, __version__
 from agia.config import (
-    DEFAULT_MODEL,
     AgiaConfig,
     BackendErrorPolicy,
     EnforcementMode,
-    ProviderConfig,
     ProviderType,
 )
 from agia.exceptions import AgiaError, PolicyConfigError
@@ -31,12 +27,30 @@ from agia.models import DecisionQuestion, GuardRequest, GuardResult
 from agia.policy.registry import PolicyRegistry
 
 _ENV_LINE_MIN_PARTS = 2
+_ENV_ALLOWLIST_EXACT: frozenset[str] = frozenset(
+    {
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "GCP_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "HOST",
+        "PORT",
+    }
+)
+
+
+def _is_allowed_env_key(key: str) -> bool:
+    return key.startswith("AGIA_") or key in _ENV_ALLOWLIST_EXACT
 
 
 def load_env_file(path: Path) -> int:
-    """Load KEY=VALUE pairs from a .env file into os.environ without overwriting existing vars.
+    """Load allowlisted KEY=VALUE pairs from a .env file into os.environ.
 
-    Values are never logged or printed.
+    Only `AGIA_*` and provider/server keys are accepted; arbitrary process-control
+    variables (such as `HTTPS_PROXY`, `SSL_CERT_FILE`, `PYTHONPATH`, `LD_PRELOAD`)
+    are ignored. Existing environment variables are never overwritten, and values
+    are never logged or printed.
     """
     if not path.is_file():
         return 0
@@ -52,7 +66,7 @@ def load_env_file(path: Path) -> int:
             continue
         key = parts[0].strip()
         val = parts[1].strip()
-        if not key:
+        if not key or not _is_allowed_env_key(key):
             continue
         if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
             val = val[1:-1]
@@ -95,35 +109,31 @@ def _resolve_error_policy(raw: str | None) -> BackendErrorPolicy:
 
 
 def build_config_from_args(args: argparse.Namespace) -> AgiaConfig:
-    """Build an AgiaConfig from parsed CLI arguments and environment variables."""
-    provider_type = _resolve_provider(getattr(args, "provider", None))
-    model = getattr(args, "model", None) or os.environ.get("AGIA_MODEL") or DEFAULT_MODEL
-    raw_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    api_key = SecretStr(raw_key) if raw_key else None
-    project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
-    location = os.environ.get("GOOGLE_CLOUD_LOCATION") or "us-central1"
+    """Build an AgiaConfig from environment variables overlaid with explicit CLI flags."""
+    base = AgiaConfig.from_env()
+    provider_updates: dict[str, Any] = {}
+    if getattr(args, "provider", None):
+        provider_updates["provider"] = _resolve_provider(args.provider)
+    if getattr(args, "model", None):
+        provider_updates["model"] = str(args.model)
 
-    provider_cfg = ProviderConfig(
-        provider=provider_type,
-        model=model,
-        api_key=api_key,
-        project=project,
-        location=location,
-    )
-    policy_paths = tuple(Path(p) for p in (getattr(args, "policy_path", None) or ()))
-    return AgiaConfig(
-        provider=provider_cfg,
-        default_profile=getattr(args, "profile", None) or "default",
-        enforcement_mode=_resolve_enforcement_mode(getattr(args, "mode", None)),
-        on_backend_error=_resolve_error_policy(getattr(args, "on_backend_error", None)),
-        policy_paths=policy_paths,
-    )
+    config_updates: dict[str, Any] = {}
+    if provider_updates:
+        config_updates["provider"] = base.provider.model_copy(update=provider_updates)
+    if getattr(args, "profile", None):
+        config_updates["default_profile"] = str(args.profile)
+    if getattr(args, "mode", None):
+        config_updates["enforcement_mode"] = _resolve_enforcement_mode(args.mode)
+    if getattr(args, "on_backend_error", None):
+        config_updates["on_backend_error"] = _resolve_error_policy(args.on_backend_error)
+    cli_paths = tuple(Path(p) for p in (getattr(args, "policy_path", None) or ()))
+    if cli_paths:
+        config_updates["policy_paths"] = (*base.policy_paths, *cli_paths)
+    return base.model_copy(update=config_updates) if config_updates else base
 
 
-def _create_guardian(config: AgiaConfig) -> Any:
-    engine_module = importlib.import_module("agia.engine")
-    guardian_cls: Any = engine_module.AgiaGuardian
-    return guardian_cls(config=config)
+def _create_guardian(config: AgiaConfig) -> AgiaGuardian:
+    return AgiaGuardian(config=config)
 
 
 def _format_check_text(result: GuardResult) -> str:
@@ -405,13 +415,18 @@ async def _run_hook(
     return exit_code
 
 
+def _resolve_server_bind(args: argparse.Namespace) -> tuple[str, int]:
+    host = args.host or os.environ.get("AGIA_HOST") or os.environ.get("HOST") or "127.0.0.1"
+    raw_port = args.port or int(os.environ.get("AGIA_PORT") or os.environ.get("PORT") or "8000")
+    return host, raw_port
+
+
 def _run_serve(args: argparse.Namespace, *, stderr: TextIO) -> int:
     _maybe_load_env(args.env_file, default_dotenv=False)
     if not _has_module("fastapi") or not _has_module("granian"):
         stderr.write("error: API server requires optional extra: uv pip install 'agia[api]'\n")
         return 1
-    host = args.host or os.environ.get("HOST") or "127.0.0.1"
-    port = args.port or int(os.environ.get("PORT", "8000"))
+    host, port = _resolve_server_bind(args)
     if args.mount_mcp:
         os.environ["AGIA_API_MOUNT_MCP"] = "true"
     os.environ["AGIA_API_HOST"] = host
@@ -440,8 +455,7 @@ def _run_mcp(args: argparse.Namespace, *, stderr: TextIO) -> int:
     if args.transport == "stdio":
         server.run(transport="stdio")
         return 0
-    host = args.host or os.environ.get("HOST") or "127.0.0.1"
-    port = args.port or int(os.environ.get("PORT", "8000"))
+    host, port = _resolve_server_bind(args)
     security = mcp_module.build_transport_security(
         host=host,
         allowed_hosts=args.allowed_host or None,
@@ -458,16 +472,31 @@ def _run_mcp(args: argparse.Namespace, *, stderr: TextIO) -> int:
     return 0
 
 
+def _find_repo_root() -> Path | None:
+    """Locate the verified AGIA repository root containing pyproject.toml and benchmarks/."""
+    for candidate in Path(__file__).resolve().parents:
+        if (candidate / "pyproject.toml").is_file() and (candidate / "benchmarks").is_dir():
+            return candidate
+    return None
+
+
 def _run_benchmark_script(
     script_rel: str,
     args: argparse.Namespace,
     *,
     stderr: TextIO,
+    repo_root: Path | None = None,
 ) -> int:
     _maybe_load_env(args.env_file, default_dotenv=True)
-    script_path = Path(script_rel)
-    if not script_path.is_file():
-        stderr.write(f"error: benchmark script not found at {script_path}\n")
+    root = repo_root if repo_root is not None else _find_repo_root()
+    script_path = (root / script_rel).resolve() if root is not None else None
+    if (
+        script_path is None
+        or root is None
+        or not script_path.is_relative_to(root.resolve())
+        or not script_path.is_file()
+    ):
+        stderr.write(f"error: benchmark script not found at {script_rel}\n")
         return 1
     extra_args = list(getattr(args, "script_args", ()))
     if extra_args and extra_args[0] == "--":

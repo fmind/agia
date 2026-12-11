@@ -72,13 +72,17 @@ async def test_mcp_in_process_protocol_tools_and_errors():
 
     async with Client(server) as client:
         tools_res = await client.list_tools()
-        tool_names = {tool.name for tool in tools_res.tools}
+        tools_by_name = {tool.name: tool for tool in tools_res.tools}
         assert {
             "agia_evaluate_text",
             "agia_evaluate_tool_call",
             "agia_list_checks",
             "agia_list_profiles",
-        }.issubset(tool_names)
+        }.issubset(tools_by_name)
+        # Security P1: untrusted LLM callers must never be able to downgrade enforcement_mode
+        for eval_tool in ("agia_evaluate_text", "agia_evaluate_tool_call"):
+            props = tools_by_name[eval_tool].input_schema.get("properties", {})
+            assert "enforcement_mode" not in props
 
         checks_res = await client.call_tool("agia_list_checks", {"enabled_only": True})
         checks_data = _extract_json_content(checks_res)
@@ -110,6 +114,12 @@ async def test_mcp_in_process_protocol_tools_and_errors():
         # Unknown profile returns an MCP tool error instead of crashing
         err_res = await client.call_tool("agia_evaluate_text", {"text": "hi", "profile": "no_such_profile"})
         assert err_res.is_error is True
+
+        err_tool_res = await client.call_tool(
+            "agia_evaluate_tool_call",
+            {"tool_name": "shell", "profile": "no_such_profile"},
+        )
+        assert err_tool_res.is_error is True
 
 
 def test_mcp_transport_security_and_http_app():

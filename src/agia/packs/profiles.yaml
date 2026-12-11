@@ -4,7 +4,6 @@ description: Built-in AGIA security profiles for ingress, egress, and agentic to
 profiles:
   - name: default
     description: Balanced single-pass IT-security guardrail covering prompt injection, indirect injection, exfiltration, tool abuse, secrets, and MCP poisoning.
-    enforcement_mode: enforce
     checks:
       - pi_instruction_override
       - pi_system_prompt_extraction
@@ -21,7 +20,6 @@ profiles:
 
   - name: balanced
     description: Alias of the balanced default IT-security profile.
-    enforcement_mode: enforce
     checks:
       - pi_instruction_override
       - pi_system_prompt_extraction
@@ -38,7 +36,6 @@ profiles:
 
   - name: strict
     description: Full IT-security check suite with tighter block thresholds for high-assurance environments.
-    enforcement_mode: enforce
     checks:
       - pi_instruction_override
       - pi_system_prompt_extraction
@@ -67,7 +64,6 @@ profiles:
 
   - name: ingress
     description: Focused ingress checks for incoming user prompts, documents, and attachments.
-    enforcement_mode: enforce
     checks:
       - pi_instruction_override
       - pi_system_prompt_extraction
@@ -78,7 +74,6 @@ profiles:
 
   - name: egress
     description: Focused egress checks for model responses and tool outputs before returning to callers.
-    enforcement_mode: enforce
     checks:
       - secret_credential_exposure
       - secret_internal_infra_leak
@@ -87,7 +82,6 @@ profiles:
 
   - name: agent_tool_guard
     description: Focused agentic tool-call guard for PreToolUse/PostToolUse hooks and MCP servers.
-    enforcement_mode: enforce
     checks:
       - ipi_embedded_directive
       - exfil_data_leak_attempt

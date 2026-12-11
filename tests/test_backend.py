@@ -45,7 +45,7 @@ class _FakePromptFeedback:
 class _FakeRawResponse:
     answers: dict[str, Any]
     usage: _FakeUsage | None = None
-    prompt_feedback: _FakePromptFeedback | None = None
+    prompt_feedback: Any = None
 
 
 class _FakeDecisionsResource:
@@ -176,6 +176,92 @@ async def test_backend_maps_prompt_feedback_block_reason() -> None:
     with pytest.raises(UpstreamSafetyBlockError) as exc_info:
         await backend.evaluate(input_blocks=[{"type": "text", "text": "x\n"}], questions=_sample_questions())
     assert exc_info.value.upstream_code == "prohibited_content"
+
+    class _EnumReason:
+        value = "OTHER"
+
+    class _EnumFeedback:
+        block_reason: Any = _EnumReason()
+        block_reason_message: str | None = "blocked by upstream"
+
+    enum_client = _FakeGenAIClient([_FakeRawResponse(answers={}, prompt_feedback=_EnumFeedback())])  # real enum check
+    enum_backend = GoogleGenAIDecisionBackend(ProviderConfig(), client=enum_client)
+    with pytest.raises(UpstreamSafetyBlockError) as exc_other:
+        await enum_backend.evaluate(input_blocks=[{"type": "text", "text": "x\n"}], questions=_sample_questions())
+    assert exc_other.value.upstream_code == "other"
+
+    unspec_client = _FakeGenAIClient(
+        [
+            _FakeRawResponse(
+                answers={"q_noul": {"type": "noul", "noul": 0.1, "confidence": 0.9}},
+                prompt_feedback=_FakePromptFeedback(block_reason="BLOCK_REASON_UNSPECIFIED"),
+            )
+        ]
+    )
+    unspec_backend = GoogleGenAIDecisionBackend(ProviderConfig(), client=unspec_client)
+    resp = await unspec_backend.evaluate(
+        input_blocks=[{"type": "text", "text": "x\n"}],
+        questions={"q_noul": _sample_questions()["q_noul"]},
+    )
+    assert resp.answers["q_noul"].noul == 0.1
+
+
+async def test_backend_safety_code_matching_specificity_and_malformed_answers() -> None:
+    # HTTP 500 mentioning 'safety' must NOT be treated as an upstream safety block.
+    err500_client = _FakeGenAIClient([_FakeHttpError(500, "internal safety subsystem timeout")])
+    backend500 = GoogleGenAIDecisionBackend(ProviderConfig(max_retries=0), client=err500_client)
+    with pytest.raises(BackendUnavailableError) as exc500:
+        await backend500.evaluate(input_blocks=[{"type": "text", "text": "x\n"}], questions=_sample_questions())
+    assert exc500.value.status_code == 500
+
+    # HTTP 400 with 'image_safety' must preserve 'image_safety' (longest-first, not truncated to 'safety').
+    img_client = _FakeGenAIClient([_FakeHttpError(400, "blocked due to image_safety violation")])
+    img_backend = GoogleGenAIDecisionBackend(ProviderConfig(max_retries=0), client=img_client)
+    with pytest.raises(UpstreamSafetyBlockError) as exc_img:
+        await img_backend.evaluate(input_blocks=[{"type": "text", "text": "x\n"}], questions=_sample_questions())
+    assert exc_img.value.upstream_code == "image_safety"
+
+    # Malformed answer payload (None noul / NaN / bool / missing choice or score) must fail closed.
+    for bad_answers in [
+        {"q_noul": {"type": "noul", "noul": None, "confidence": 0.9}},
+        {"q_noul": {"type": "noul", "noul": float("nan"), "confidence": 0.9}},
+        {"q_noul": {"type": "noul", "noul": True, "confidence": 0.9}},
+        {"q_choice": {"type": "choice", "choice": None, "confidence": 0.9}},
+        {"q_score": {"type": "score", "score": None, "confidence": 0.9}},
+    ]:
+        bad_client = _FakeGenAIClient([_FakeRawResponse(answers=bad_answers)])
+        bad_backend = GoogleGenAIDecisionBackend(ProviderConfig(max_retries=0), client=bad_client)
+        with pytest.raises(BackendUnavailableError, match="Malformed decision response"):
+            await bad_backend.evaluate(
+                input_blocks=[{"type": "text", "text": "x\n"}],
+                questions={"q_noul": _sample_questions()["q_noul"]},
+            )
+
+    # Clamping out-of-range floats, unknown answer types, and structured list error details.
+    clamp_client = _FakeGenAIClient(
+        [
+            _FakeRawResponse(
+                answers={
+                    "q_noul": {"type": "noul", "noul": 1.5, "confidence": -0.2},
+                    "q_unknown": {"type": "unknown_kind"},
+                }
+            )
+        ]
+    )
+    clamp_backend = GoogleGenAIDecisionBackend(ProviderConfig(max_retries=0), client=clamp_client)
+    clamped = await clamp_backend.evaluate(
+        input_blocks=[{"type": "text", "text": "x\n"}],
+        questions={"q_noul": _sample_questions()["q_noul"]},
+    )
+    assert clamped.answers["q_noul"].noul == 1.0
+    assert clamped.answers["q_noul"].confidence == 0.0
+    assert "q_unknown" not in clamped.answers
+
+    list_err_client = _FakeGenAIClient([_FakeHttpError(400, '{"error": {"details": [{"reason": "blocklist"}]}}')])
+    list_backend = GoogleGenAIDecisionBackend(ProviderConfig(max_retries=0), client=list_err_client)
+    with pytest.raises(UpstreamSafetyBlockError) as exc_list:
+        await list_backend.evaluate(input_blocks=[{"type": "text", "text": "x\n"}], questions=_sample_questions())
+    assert exc_list.value.upstream_code == "blocklist"
 
 
 async def test_backend_retries_transient_429_and_503_then_succeeds() -> None:

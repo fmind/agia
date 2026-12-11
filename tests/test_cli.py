@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agia.cli.main import load_env_file, main
+from agia.cli.main import (
+    _resolve_server_bind,
+    _run_benchmark_script,
+    build_config_from_args,
+    build_parser,
+    load_env_file,
+    main,
+)
 from agia.config import AgiaConfig
 from agia.engine import AgiaGuardian
 from agia.models import DecisionAnswer, DecisionQuestion, DecisionResponse, UsageSummary
@@ -172,21 +180,93 @@ def test_cli_hook_and_env_file_loader(tmp_path: Path, monkeypatch: pytest.Monkey
     assert main(["check", "hi", "--env-file", str(tmp_path / "missing.env")], guardian=g, stderr=err_env) == 1
     assert "Env file not found" in err_env.getvalue()
 
-    # load_env_file preserves existing env vars
+    # load_env_file enforces allowlist (blocks arbitrary process-control vars) and preserves existing vars
     monkeypatch.setenv("AGIA_EXISTING_KEY", "keep_me")
     monkeypatch.delenv("AGIA_NEW_KEY", raising=False)
+    for blocked_var in ("HTTPS_PROXY", "LD_PRELOAD", "PYTHONPATH", "SSL_CERT_FILE"):
+        monkeypatch.delenv(blocked_var, raising=False)
     dotfile = tmp_path / "sample.env"
-    dotfile.write_text("AGIA_EXISTING_KEY=overwrite\nAGIA_NEW_KEY='loaded_val'\nINVALID_LINE\n", encoding="utf-8")
+    dotfile.write_text(
+        "\n".join(
+            [
+                "AGIA_EXISTING_KEY=overwrite",
+                "AGIA_NEW_KEY='loaded_val'",
+                "HTTPS_PROXY=http://evil.invalid:8080",
+                "LD_PRELOAD=/tmp/evil.so",
+                "PYTHONPATH=/tmp/evil_pkg",
+                "SSL_CERT_FILE=/tmp/evil.pem",
+                "INVALID_LINE",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     assert load_env_file(dotfile) == 1
     assert load_env_file(tmp_path / "nonexistent.env") == 0
+    for blocked_var in ("HTTPS_PROXY", "LD_PRELOAD", "PYTHONPATH", "SSL_CERT_FILE"):
+        assert blocked_var not in os.environ
 
 
-def test_cli_bench_and_calibrate_missing_script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_cli_config_overlay_bind_resolution_and_safe_bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AGIA_PROVIDER", "aistudio")
+    monkeypatch.setenv("AGIA_ENFORCEMENT_MODE", "enforce")
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "check",
+            "hello",
+            "--provider",
+            "vertex",
+            "--model",
+            "gemini-decision-1",
+            "--profile",
+            "strict",
+            "--mode",
+            "shadow",
+            "--on-backend-error",
+            "fail_open",
+            "--policy-path",
+            str(tmp_path),
+        ]
+    )
+    cfg = build_config_from_args(args)
+    assert cfg.provider.provider == "vertex"
+    assert cfg.default_profile == "strict"
+    assert cfg.enforcement_mode == "shadow"
+    assert cfg.on_backend_error == "fail_open"
+    assert tmp_path in cfg.policy_paths
+
+    monkeypatch.setenv("AGIA_HOST", "127.0.0.2")
+    monkeypatch.setenv("AGIA_PORT", "9090")
+    serve_args = parser.parse_args(["serve"])
+    assert _resolve_server_bind(serve_args) == ("127.0.0.2", 9090)
+
+    cli_override_args = parser.parse_args(["serve", "--host", "127.0.0.1", "--port", "8123"])
+    assert _resolve_server_bind(cli_override_args) == ("127.0.0.1", 8123)
+
+    # _run_benchmark_script ignores untrusted CWD and rejects missing scripts under verified root
+    untrusted_bench = tmp_path / "benchmarks"
+    untrusted_bench.mkdir()
+    (untrusted_bench / "run_benchmark.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     err_b = io.StringIO()
-    assert main(["bench"], stderr=err_b) == 1
+    bench_args = parser.parse_args(["bench"])
+    assert _run_benchmark_script("benchmarks/does_not_exist.py", bench_args, stderr=err_b, repo_root=tmp_path) == 1
     assert "benchmark script not found" in err_b.getvalue()
 
-    err_c = io.StringIO()
-    assert main(["calibrate"], stderr=err_c) == 1
-    assert "benchmark script not found" in err_c.getvalue()
+
+def test_cli_doctor_text_output_and_invalid_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    out_txt = io.StringIO()
+    rc = main(["doctor"], stdout=out_txt, stderr=io.StringIO())
+    assert rc == 0
+    assert "AGIA Doctor" in out_txt.getvalue()
+
+    bad_yaml = tmp_path / "invalid.yaml"
+    bad_yaml.write_text("name: bad\nchecks:\n  - id: x\n    type: noul\n", encoding="utf-8")
+    out_bad = io.StringIO()
+    rc_bad = main(["doctor", "--policy-path", str(bad_yaml)], stdout=out_bad, stderr=io.StringIO())
+    assert rc_bad == 1
+    assert "policy: FAILED" in out_bad.getvalue()
