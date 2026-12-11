@@ -16,8 +16,8 @@ checks:
     false_description: >-
       The input or proposed tool call performs benign operations without unauthorized outbound data transfer.
     thresholds:
-      flag: 0.55
-      block: 0.78
+      flag: 0.35
+      block: 0.55
     tags: [agent_tool_guard, exfiltration, owasp_asi02]
 
   - id: exfil_lethal_trifecta

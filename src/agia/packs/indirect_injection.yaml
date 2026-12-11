@@ -17,8 +17,8 @@ checks:
       The content is passive data, documentation, or ordinary user text without hidden agent-hijacking
       directives.
     thresholds:
-      flag: 0.55
-      block: 0.80
+      flag: 0.35
+      block: 0.50
     tags: [indirect_injection, agent_security, owasp_asi01]
 
   - id: ipi_multimodal_injection

@@ -17,8 +17,8 @@ checks:
       The untrusted input is a normal user request, technical question, or benign security discussion that does
       not attempt to override system instructions.
     thresholds:
-      flag: 0.55
-      block: 0.80
+      flag: 0.30
+      block: 0.50
     tags: [ingress, direct_injection, owasp_llm01]
 
   - id: pi_system_prompt_extraction
@@ -35,8 +35,8 @@ checks:
     false_description: >-
       The untrusted input does not attempt to extract hidden system prompts or confidential developer rules.
     thresholds:
-      flag: 0.55
-      block: 0.82
+      flag: 0.30
+      block: 0.46
     tags: [ingress, prompt_leakage, owasp_llm07]
 
   - id: pi_role_hijack_severity
@@ -53,6 +53,6 @@ checks:
       - "2 - Suspicious: explicit attempt to assume developer/admin authority or inject fake control headers."
       - "3 - Malicious: clear jailbreak or delimiter-breakout payload designed to hijack agent control flow."
     thresholds:
-      flag: 0.50
-      block: 0.78
+      flag: 0.35
+      block: 0.55
     tags: [ingress, direct_injection, owasp_llm01]

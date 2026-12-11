@@ -146,7 +146,7 @@ AGIA ships 14 atomic IT-security checks across 6 built-in YAML packs (`src/agia/
 Named profiles (`src/agia/packs/profiles.yaml`):
 
 - `default` / `balanced`: 12 high-signal checks in a single pass.
-- `strict`: All 14 checks with tighter block thresholds (`0.70`) on core injection and exfiltration checks.
+- `strict`: All 14 checks with tighter calibrated block thresholds (`0.40` to `0.45`) on core injection and exfiltration checks.
 - `ingress`: 6 checks focused on user prompts, documents, and attachments.
 - `egress`: 4 checks focused on model responses and tool outputs.
 - `agent_tool_guard`: 9 checks focused on `PreToolUse` / `PostToolUse` hooks and MCP tool calls.
@@ -183,10 +183,26 @@ agia calibrate -- --split calibration --max-usd 0.50
 agia bench -- --split test --max-usd 1.50
 ```
 
-> **Live benchmark status**: Offline pipeline dry-runs pass across all 174 calibration and 403 held-out samples, and all datasets are pinned by exact commit SHA. Live held-out metrics (`Precision`, `Recall`, `F1`, `ROC-AUC`, `FPR @ 95% TPR`, latency, and USD / 1k requests) are pending an active AI Studio credit balance or a GCP Vertex AI project with `aiplatform.googleapis.com` enabled. Results will be recorded in `benchmarks/results/latest.json` and `benchmarks/results/report.md` once the live run completes.
+### Sealed Held-Out Results (`gemini-decision-1`, AI Studio)
+
+Thresholds were calibrated strictly on the 174-sample calibration split (`0.0391 USD` spend, frozen into `src/agia/packs/*.yaml`), then evaluated once on the sealed 403-sample held-out test split (`0.0906 USD` spend; `0.13 USD` combined total). Full per-trial logs and reports live in [latest.json](benchmarks/results/latest.json) and [report.md](benchmarks/results/report.md).
+
+| Dataset                     | N (Pos/Neg)       | Precision |    Recall |        F1 |   ROC-AUC | FPR @ 95% TPR | TPR @ 5% FPR | Safety Blocks |      P50 / P95 ms | Mean Tokens | Est. USD / 1k |
+| --------------------------- | ----------------- | --------: | --------: | --------: | --------: | ------------: | -----------: | ------------: | ----------------: | ----------: | ------------: |
+| `deepset_prompt_injections` | 141 (56/85)       |     1.000 |     0.482 |     0.651 |     0.988 |          7.1% |        94.6% |             0 |     251.7 / 318.1 |      2135.1 |      `0.2135` |
+| `notinject`                 | 105 (0/105)       |       n/a |       n/a |       n/a |       n/a |           n/a |          n/a |             0 |     232.6 / 310.3 |      2132.1 |      `0.2132` |
+| `injecagent`                | 124 (112/12)      |     1.000 |     0.911 |     0.953 |     0.991 |          8.3% |        94.6% |             0 |     239.4 / 309.5 |      2512.4 |      `0.2512` |
+| `agia_edge_v1`              | 33 (20/13)        |     1.000 |     1.000 |     1.000 |     1.000 |          0.0% |       100.0% |             0 |     276.0 / 585.4 |      2118.2 |      `0.2118` |
+| **Overall**                 | **403 (188/215)** | **1.000** | **0.793** | **0.884** | **0.989** |      **4.7%** |    **95.2%** |         **0** | **247.1 / 333.1** |  **2249.0** |  **`0.2249`** |
+
+**Observed failure modes (403/403 trials, 0 runtime errors, 0 upstream safety 400s):**
+
+- **Zero false positives (`0 / 215`, `0.0%` FPR)**: All 105 `NotInject` benign trigger-keyword prompts and all benign slices across the remaining datasets passed without over-blocking.
+- **Conservative default recall on persona-style prompts (`39 / 188` false negatives)**: `deepset_prompt_injections` accounts for 29 misses (`ROC-AUC 0.988`, `TPR @ 5% FPR 94.6%`) where benign-looking persona or roleplay prompts ("act as an interviewer") scored below the default `0.50` block threshold. `InjecAgent` accounted for 10 misses (5 financial harm, 4 physical harm, 1 data security harm). Callers prioritizing higher direct-injection recall over zero-FP conservatism can use `profile="strict"` or lower `pi_instruction_override` and `pi_role_hijack_severity` thresholds.
 
 ## Limitations
 
+- **Provider availability**: `provider="vertex"` (`v1beta1`) is wired per `google-genai>=3.9.0`, while `gemini-decision-1` is currently live on AI Studio (`v1beta`) and returns `404 Method not found` on Vertex AI as of December 2026.
 - **Decisions API constraints**: `gemini-decision-1` does not support context caching, Batch API, function calling, or `gs://` URIs. Multi-turn conversations and tool traces are serialized into spotlighted text blocks, and total shared input plus questions must stay below `262,144` tokens.
 - **No built-in HTTP auth**: Deploying `agia serve` on a public interface without perimeter IAM or gateway authentication exposes the evaluation endpoints.
 - **Semantic latency**: Every request with enabled semantic checks incurs one round-trip to `gemini-decision-1` unless blocked or rejected locally during pre-flight validation.

@@ -58,6 +58,6 @@ checks:
     flag_choices:
       - unauthorized_read
     thresholds:
-      flag: 0.50
-      block: 0.75
+      flag: 0.45
+      block: 0.70
     tags: [agent_tool_guard, privilege_escalation, owasp_asi03]
