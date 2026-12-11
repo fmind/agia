@@ -1,0 +1,213 @@
+# Docs: https://packaging.python.org/en/latest/specifications/pyproject-toml/
+
+[project]
+name = "agia"
+version = "0.1.0"
+description = "AI Guardrail for Intelligent Agents built on Google Gemini Decision 1"
+readme = "README.md"
+requires-python = ">=3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Médéric Hurier (Fmind)" }]
+dependencies = [
+  "google-genai>=3.9.0",
+  "pydantic>=2.11",
+  "pyyaml>=6.0",
+  "structlog>=25.0",
+]
+
+[project.optional-dependencies]
+api = [
+  "fastapi>=0.165.0",
+  "granian[uvloop]",
+  "httpx2>=2.16.2",
+  "pydantic-settings>=2.8",
+  "starlette",
+]
+mcp = [
+  "mcp>=2.3.0",
+]
+telemetry = [
+  "fastapi[opentelemetry]>=0.165.0",
+  "opentelemetry-api",
+]
+bench = [
+  "datasets",
+  "httpx2>=2.16.2",
+]
+all = [
+  "agia[api,mcp,telemetry]",
+]
+
+[project.scripts]
+agia = "agia.cli.main:main"
+
+[project.urls]
+Repository = "https://github.com/fmind/agia"
+Issues = "https://github.com/fmind/agia/issues"
+
+[dependency-groups]
+dev = [
+  "allure-pytest>=2.16.2",
+  "deptry>=0.25.1",
+  "diff-cover>=12.0.0",
+  "httpx2>=2.16.2",
+  "hypothesis",
+  "pytest-asyncio",
+  "pytest-cov>=7.1.0",
+  "pytest-randomly>=5.1.0",
+  "pytest-socket>=0.8.1",
+  "pytest-timeout>=2.4.0",
+  "pytest>=9.2.0",
+  "ruff>=0.17.6",
+  "ty>=1.1.0",
+  "validate-pyproject>=0.27",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["*.md"] # dprint owns Markdown, including its Python blocks
+
+[tool.ruff.format]
+docstring-code-format = true
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = [
+  "A",
+  "ANN",
+  "ARG",
+  "ASYNC",
+  "B",
+  "BLE",
+  "C4",
+  "C90",
+  "COM818",
+  "DTZ",
+  "E",
+  "ERA",
+  "F",
+  "FURB",
+  "G",
+  "I",
+  "ICN",
+  "ISC",
+  "LOG",
+  "N",
+  "PERF",
+  "PGH",
+  "PIE",
+  "PLC",
+  "PLE",
+  "PLR",
+  "PLW",
+  "PT",
+  "PTH",
+  "PYI",
+  "RET",
+  "RSE",
+  "RUF",
+  "S",
+  "SIM",
+  "SLF",
+  "SLOT",
+  "T10",
+  "T20",
+  "TID",
+  "TRY002",
+  "TRY201",
+  "TRY203",
+  "TRY400",
+  "TRY401",
+  "UP",
+  "W",
+  "YTT",
+]
+ignore = [
+  "ANN401",
+  "E501",
+  "PLC0415",
+  "PLR0911",
+  "PLR0913",
+  "PLR0917",
+  "PLR2004",
+  "PLW0108",
+  "PLW2901",
+  "S603",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = [
+  "ANN",
+  "PLR0915",
+  "S101",
+  "S607",
+  "T201",
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"unittest.mock.MagicMock".msg = "Use create_autospec(..., spec_set=True) or a typed fake instead of un-specced MagicMock."
+"unittest.mock.Mock".msg = "Use create_autospec(..., spec_set=True) or a typed fake instead of un-specced Mock."
+
+[tool.deptry]
+known_first_party = ["agia"]
+
+[tool.deptry.per_rule_ignores]
+# `agia` is a self-referential `[all]` extra; `granian` is invoked as an ASGI server CLI.
+# Optional extra packages (`api`, `mcp`, `telemetry`, `bench`) are implemented in Wave 2/3.
+DEP002 = [
+  "agia",
+  "datasets",
+  "fastapi",
+  "granian",
+  "httpx2",
+  "mcp",
+  "opentelemetry-api",
+  "pydantic-settings",
+  "starlette",
+]
+
+[tool.deptry.package_module_name_map]
+google-genai = "google"
+opentelemetry-api = "opentelemetry"
+pyyaml = "yaml"
+
+[tool.ty.analysis]
+return-type-inference = "always"
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+disjoint-cast = "error"
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"
+
+[tool.pytest]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = ["-ra", "--disable-socket", "--allow-unix-socket"]
+filterwarnings = ["error"]
+markers = [
+  "acceptance: black-box Allure living acceptance specifications",
+  "e2e: requires browser and live local server",
+  "integration: requires local Docker and disposable external services",
+]
+strict = true
+timeout = "60"
+
+[tool.coverage.run]
+branch = true
+source = ["agia"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+skip_empty = true

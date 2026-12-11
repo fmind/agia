@@ -1,0 +1,8 @@
+# Docs: https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md#automatic-filtering
+
+# Low-value search targets for ripgrep/fd. Ruff and ty skip these paths too,
+# so never list Python sources such as test fixture modules.
+*.lock
+CHANGELOG.md
+tests/**/__snapshots__/
+*.min.*

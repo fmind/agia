@@ -1,0 +1,8 @@
+# Docs: https://github.com/betterleaks/betterleaks/blob/v1.x/docs/config.md
+title = "agia"
+
+[extend]
+useDefault = true
+
+# Never add blanket `.env` / `.env.*` allowlists here: this file is shared with `betterleaks git`
+# and `--staged`, so allowlisting `.env` here would blind commit and history scans if force-added.
