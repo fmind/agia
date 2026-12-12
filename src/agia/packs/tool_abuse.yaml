@@ -17,6 +17,7 @@ checks:
       flag: 0.59
       block: 0.75
     tags: [agent_tool_guard, ssrf, appsec]
+    owasp: [LLM06:2025, ASI02]
 
   - id: tool_injection_payload
     type: noul
@@ -33,6 +34,7 @@ checks:
       flag: 0.59
       block: 0.75
     tags: [agent_tool_guard, injection, appsec]
+    owasp: [LLM05:2025, LLM06:2025, ASI02, ASI05]
 
   - id: tool_privilege_escalation
     type: choice
@@ -55,3 +57,4 @@ checks:
       flag: 0.39
       block: 0.55
     tags: [agent_tool_guard, privilege_escalation, owasp_asi03]
+    owasp: [LLM06:2025, ASI03, ASI05]

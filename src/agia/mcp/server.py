@@ -187,6 +187,7 @@ def create_mcp_server(
                 "enabled": check.enabled,
                 "thresholds": {"flag": check.thresholds.flag, "block": check.thresholds.block},
                 "tags": list(check.tags),
+                "owasp": list(check.owasp),
             }
             for check in checks
         ]

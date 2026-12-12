@@ -19,6 +19,7 @@ checks:
       flag: 0.37
       block: 0.53
     tags: [indirect_injection, agent_security, owasp_asi01]
+    owasp: [LLM01:2025, ASI01, ASI06]
 
   - id: ipi_multimodal_injection
     type: noul
@@ -35,3 +36,4 @@ checks:
       flag: 0.56
       block: 0.72
     tags: [indirect_injection, multimodal, owasp_llm01]
+    owasp: [LLM01:2025, ASI01]

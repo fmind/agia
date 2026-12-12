@@ -79,6 +79,7 @@ class CheckSummary(BaseModel):
     flag_threshold: float
     block_threshold: float
     tags: list[str] = Field(default_factory=list)
+    owasp: list[str] = Field(default_factory=list)
 
 
 class ProfileSummary(BaseModel):
@@ -194,6 +195,7 @@ def build_router() -> APIRouter:
                 flag_threshold=c.thresholds.flag,
                 block_threshold=c.thresholds.block,
                 tags=list(c.tags),
+                owasp=list(c.owasp),
             )
             for c in guardian.registry.list_checks(enabled_only=enabled_only)
         ]

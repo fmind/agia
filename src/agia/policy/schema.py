@@ -10,6 +10,7 @@ from agia.config import DECISIONS_MAX_QUESTIONS, EnforcementMode
 from agia.models import DecisionQuestion, NoulCriteriaSpec, QuestionType, ThresholdOverride
 
 QUESTION_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+OWASP_ID_PATTERN = re.compile(r"^(?:LLM(?:0[1-9]|10)(?::2025)?|ASI(?:0[1-9]|10))$")
 NOUL_MIN_THRESHOLD = 0.01
 NOUL_MAX_THRESHOLD = 0.99
 MIN_CHOICE_OPTIONS = 2
@@ -68,6 +69,21 @@ class CheckDefinition(BaseModel):
     enforcement_mode: EnforcementMode | None = None
     enabled: bool = True
     tags: list[str] = Field(default_factory=list)
+    owasp: list[str] = Field(default_factory=list)
+
+    @field_validator("owasp")
+    @classmethod
+    def _validate_owasp(cls, value: list[str]) -> list[str]:
+        seen: set[str] = set()
+        for item in value:
+            if not OWASP_ID_PATTERN.fullmatch(item):
+                msg = f"Invalid OWASP identifier {item!r}; expected LLM01..LLM10 (optionally ':2025') or ASI01..ASI10"
+                raise ValueError(msg)
+            if item in seen:
+                msg = f"Duplicate OWASP identifier {item!r}"
+                raise ValueError(msg)
+            seen.add(item)
+        return value
 
     @field_validator("id")
     @classmethod

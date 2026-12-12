@@ -152,3 +152,29 @@ def test_policy_registry_rejects_invalid_yaml_missing_path_and_unknown_refs(tmp_
     builtin_reg = PolicyRegistry(load_builtins=True)
     with pytest.raises(PolicyConfigError, match="Unknown profile"):
         builtin_reg.resolve_checks(profile="nonexistent_profile", check_ids=["pi_instruction_override"])
+
+
+def test_builtin_checks_have_valid_owasp_mappings_and_schema_rejects_bad_ids() -> None:
+    registry = PolicyRegistry(load_builtins=True)
+    checks = registry.list_checks()
+    assert len(checks) == 14
+    for check in checks:
+        assert len(check.owasp) >= 1
+
+    with pytest.raises(ValidationError, match="Invalid OWASP identifier"):
+        CheckDefinition(
+            id="bad_owasp",
+            type="noul",
+            category="prompt_injection",
+            instructions="Check.",
+            owasp=["OWASP-99"],
+        )
+
+    with pytest.raises(ValidationError, match="Duplicate OWASP identifier"):
+        CheckDefinition(
+            id="dup_owasp",
+            type="noul",
+            category="prompt_injection",
+            instructions="Check.",
+            owasp=["LLM01:2025", "LLM01:2025"],
+        )

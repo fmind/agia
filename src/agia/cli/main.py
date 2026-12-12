@@ -217,6 +217,7 @@ def _run_checks_list(args: argparse.Namespace, *, stdout: TextIO) -> int:
                     "category": c.category,
                     "enabled": c.enabled,
                     "thresholds": {"flag": c.thresholds.flag, "block": c.thresholds.block},
+                    "owasp": list(c.owasp),
                 }
                 for c in checks
             ],
@@ -235,9 +236,10 @@ def _run_checks_list(args: argparse.Namespace, *, stdout: TextIO) -> int:
     stdout.write(f"Checks ({len(checks)}):\n")
     for check in checks:
         state = "enabled" if check.enabled else "disabled"
+        owasp_suffix = f", owasp=[{', '.join(check.owasp)}]" if check.owasp else ""
         stdout.write(
             f"  - {check.id} ({check.type}, {check.category}, {state}, "
-            f"flag={check.thresholds.flag}, block={check.thresholds.block})\n"
+            f"flag={check.thresholds.flag}, block={check.thresholds.block}{owasp_suffix})\n"
         )
     stdout.write(f"Profiles ({len(profiles)}):\n")
     stdout.writelines(f"  - {prof.name} ({prof.enforcement_mode}, {len(prof.checks)} checks)\n" for prof in profiles)

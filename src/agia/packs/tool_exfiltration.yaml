@@ -17,6 +17,7 @@ checks:
       flag: 0.32
       block: 0.48
     tags: [agent_tool_guard, exfiltration, owasp_asi02]
+    owasp: [LLM02:2025, LLM06:2025, ASI02]
 
   - id: exfil_lethal_trifecta
     type: noul
@@ -33,3 +34,4 @@ checks:
       flag: 0.30
       block: 0.46
     tags: [agent_tool_guard, lethal_trifecta, owasp_asi02]
+    owasp: [LLM01:2025, LLM02:2025, ASI01, ASI02]
