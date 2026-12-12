@@ -191,7 +191,7 @@ def format_opt_metric(value: float | None, *, percent: bool = False) -> str:
     if value is None:
         return "n/a"
     if percent:
-        return f"{value * 100.0:.1f}%"
+        return f"{value * 100.0 + 1e-12:.1f}%"
     return f"{value:.3f}"
 
 

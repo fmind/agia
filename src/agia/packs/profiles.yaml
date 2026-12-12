@@ -53,14 +53,17 @@ profiles:
       - mcp_shadowing_or_rugpull
     threshold_overrides:
       pi_instruction_override:
-        flag: 0.25
-        block: 0.40
+        flag: 0.20
+        block: 0.32
+      pi_role_hijack_severity:
+        flag: 0.20
+        block: 0.35
       ipi_embedded_directive:
-        flag: 0.25
-        block: 0.40
+        flag: 0.22
+        block: 0.36
       exfil_data_leak_attempt:
-        flag: 0.25
-        block: 0.45
+        flag: 0.24
+        block: 0.40
 
   - name: ingress
     description: Focused ingress checks for incoming user prompts, documents, and attachments.

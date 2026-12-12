@@ -23,6 +23,7 @@ if str(REPO_ROOT) not in sys.path:
 from agia.config import DEFAULT_MODEL, AgiaConfig, ProviderConfig, ProviderType  # noqa: E402
 from agia.engine import AgiaGuardian  # noqa: E402
 from agia.exceptions import AgiaError  # noqa: E402
+from agia.observability import ensure_stderr_logging  # noqa: E402
 from benchmarks.loaders import (  # noqa: E402
     ALL_DATASETS,
     DEFAULT_CACHE_DIR,
@@ -239,6 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def _run_async(args: argparse.Namespace) -> int:
+    ensure_stderr_logging(json_output=True)
     if args.max_usd <= 0.0 or args.max_usd > HARD_MAX_USD:
         sys.stderr.write(f"error: --max-usd must be in (0.0, {HARD_MAX_USD:.2f}]\n")
         return 1
