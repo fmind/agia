@@ -64,7 +64,7 @@ agia = "agia.cli.main:main"
 
 [project.urls]
 Homepage = "https://github.com/fmind/agia"
-Documentation = "https://github.com/fmind/agia#readme"
+Documentation = "https://fmind.github.io/agia/"
 Repository = "https://github.com/fmind/agia"
 Issues = "https://github.com/fmind/agia/issues"
 Changelog = "https://github.com/fmind/agia/blob/main/CHANGELOG.md"
@@ -86,6 +86,7 @@ dev = [
   "ruff>=0.17.6",
   "ty>=1.1.0",
   "validate-pyproject>=0.27",
+  "zensical>=0.1.6,<0.2",
 ]
 
 [build-system]

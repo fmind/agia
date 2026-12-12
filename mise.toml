@@ -40,12 +40,20 @@ uv = "0.13.13"
 [tasks.all]
 alias = "a"
 description = "Check, test, and build the project without rewriting source files"
-run = ["mise run check", "mise run test", "mise run test:acceptance", "mise run build"]
+run = ["mise run check", "mise run test", "mise run test:acceptance", "mise run build", "mise run build:docs"]
 
 [tasks.build]
 alias = "b"
 description = "Build Python distribution artifacts (wheel and sdist)"
 run = "uv build --clear --no-sources"
+
+[tasks."build:docs"]
+description = "Build Zensical documentation site into site/ with strict checks"
+run = "uv run --locked zensical build --clean --strict"
+
+[tasks."serve:docs"]
+description = "Preview Zensical documentation locally on 127.0.0.1:8000"
+run = "uv run --locked zensical serve -a 127.0.0.1:8000"
 
 [tasks."build:image"]
 description = "Build local OCI container image and export tarball for scanning"

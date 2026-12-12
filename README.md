@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/fmind/agia/actions/workflows/ci.yml/badge.svg)](https://github.com/fmind/agia/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE) [![Python 3.14+](https://img.shields.io/badge/python-3.14%2B-blue.svg)](pyproject.toml) [![Typed](https://img.shields.io/badge/typing-PEP%20561%20typed-brightgreen.svg)](src/agia/py.typed)
 
-**AGIA** (_AI Guardrail for Intelligent Agents_) is an async Python IT-security guardrail library, CLI, HTTP service, and MCP server powered by Google Gemini Decision 1 (`gemini-decision-1`). It inspects prompts, multi-turn agent traces, tool calls, and multimodal attachments (images and PDFs) for AppSec and AgentSec threats in a single batched model pass.
+**AGIA** (_AI Guardrail for Intelligent Agents_) is an async and sync Python IT-security guardrail library, CLI, HTTP service, and MCP server powered by Google Gemini Decision 1 (`gemini-decision-1`). It inspects prompts, multi-turn agent traces, tool calls, and multimodal attachments (images and PDFs) for AppSec and AgentSec threats in a single batched model pass.
+
+![AGIA CLI and coding-agent hook demo](docs/assets/demo.gif)
 
 AGIA stays strictly within IT security (prompt injection, indirect injection, tool exfiltration, tool abuse, secret leakage, and MCP poisoning). It ships zero responsible-AI, toxicity, or content-moderation filters.
 
@@ -78,7 +80,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-More runnable scripts and custom packs live under [examples/](examples/).
+More runnable scripts and custom packs live under [examples/](examples/). For synchronous scripts, WSGI apps, or notebooks, use `SyncAgiaGuardian` with the same `evaluate_text`, `evaluate_tool_call`, and `evaluate_batch` methods.
 
 ### CLI
 
@@ -137,6 +139,8 @@ Copy-pasteable setup guides live under `docs/integrations/`:
 
 - [Google ADK](docs/integrations/adk.md): `make_before_model_callback`, `make_before_tool_callback`, and `make_after_tool_callback`.
 - [LangGraph](docs/integrations/langgraph.md): `make_guard_node`, `route_on_verdict`, and `make_tool_guard`.
+- [PydanticAI](docs/integrations/pydantic-ai.md): `guard_pydantic_ai_prompt`, `make_pydantic_ai_tool_guard`, and `make_pydantic_ai_output_validator`.
+- [OpenAI Agents SDK](docs/integrations/openai-agents.md): `make_openai_input_guardrail`, `make_openai_output_guardrail`, and `make_openai_tool_guard`.
 - [Antigravity (`agy`)](docs/integrations/agy.md): `.agents/hooks.json` (`PreToolUse` / `PostToolUse`) and `agy mcp add`.
 - [Claude Code](docs/integrations/claude-code.md): `.claude/settings.json` hooks and `claude mcp add`.
 - [Pi (`pi.dev`)](docs/integrations/pi.md): TypeScript guard extension calling `agia hook --harness pi`.
@@ -154,6 +158,24 @@ AGIA ships 14 atomic IT-security checks across 6 built-in YAML packs (`src/agia/
 | `tool_abuse.yaml`         | SSRF/network abuse, injection payloads, privilege escalation       | 3      |
 | `secret_leakage.yaml`     | Credential exposure and internal infrastructure leakage            | 2      |
 | `mcp_poisoning.yaml`      | Poisoned MCP tool descriptions and tool shadowing/rug-pulls        | 2      |
+
+### OWASP LLM Top 10 (2025) & Agentic Top 10 Coverage
+
+Every built-in check declares validated `owasp:` metadata (exposed by `agia checks list`, `GET /v1/checks`, and `agia_list_checks`):
+
+| Standard             | Risk ID & Name                                | Built-In AGIA Checks & Pre-Checks                                                                                                                                                                                                                 |
+| -------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OWASP LLM Top 10     | `LLM01:2025` Prompt Injection                 | `pi_instruction_override`, `pi_role_hijack_severity`, `ipi_embedded_directive`, `ipi_multimodal_injection`, `exfil_lethal_trifecta`, `mcp_tool_description_poisoning`, `mcp_shadowing_or_rugpull`, `precheck_obfuscation`, `precheck_url_padding` |
+| OWASP LLM Top 10     | `LLM02:2025` Sensitive Information Disclosure | `exfil_data_leak_attempt`, `exfil_lethal_trifecta`, `secret_credential_exposure`, `secret_internal_infra_leak`, `precheck_url_padding`, `precheck_tool_taint`                                                                                     |
+| OWASP LLM Top 10     | `LLM05:2025` Improper Output Handling         | `tool_injection_payload`, `precheck_tool_taint`                                                                                                                                                                                                   |
+| OWASP LLM Top 10     | `LLM06:2025` Excessive Agency                 | `exfil_data_leak_attempt`, `tool_ssrf_network_abuse`, `tool_injection_payload`, `tool_privilege_escalation`, `precheck_tool_taint`                                                                                                                |
+| OWASP LLM Top 10     | `LLM07:2025` System Prompt Leakage            | `pi_system_prompt_extraction`                                                                                                                                                                                                                     |
+| OWASP Agentic Top 10 | `ASI01` Agent Goal Hijack                     | `pi_instruction_override`, `pi_role_hijack_severity`, `ipi_embedded_directive`, `ipi_multimodal_injection`, `exfil_lethal_trifecta`, `mcp_tool_description_poisoning`, `precheck_obfuscation`                                                     |
+| OWASP Agentic Top 10 | `ASI02` Tool Misuse and Exploitation          | `exfil_data_leak_attempt`, `exfil_lethal_trifecta`, `tool_ssrf_network_abuse`, `tool_injection_payload`, `mcp_shadowing_or_rugpull`, `precheck_url_padding`, `precheck_tool_taint`                                                                |
+| OWASP Agentic Top 10 | `ASI03` Identity and Privilege Abuse          | `tool_privilege_escalation`, `secret_credential_exposure`, `precheck_tool_taint`                                                                                                                                                                  |
+| OWASP Agentic Top 10 | `ASI04` Agentic Supply Chain Vulnerabilities  | `mcp_tool_description_poisoning`, `mcp_shadowing_or_rugpull`                                                                                                                                                                                      |
+| OWASP Agentic Top 10 | `ASI05` Unexpected Code Execution             | `tool_injection_payload`, `tool_privilege_escalation`, `precheck_tool_taint`                                                                                                                                                                      |
+| OWASP Agentic Top 10 | `ASI06` Memory and Context Poisoning          | `ipi_embedded_directive`                                                                                                                                                                                                                          |
 
 Named profiles (`src/agia/packs/profiles.yaml`):
 
@@ -191,8 +213,9 @@ Run calibration and held-out evaluation with hard USD circuit breakers:
 agia calibrate --dry-run
 agia bench --dry-run
 
-# Live joint calibration on 30% calibration split only
+# Live joint calibration on 30% calibration split only (or bring your own JSONL via --input)
 agia calibrate --split calibration --target-fpr 0.025 --max-usd 0.50 --apply
+agia calibrate --input internal_traffic.jsonl --target-fpr 0.025 --max-usd 0.50
 
 # Live evaluation once on sealed 70% held-out test split
 agia bench --split test --max-usd 1.50
@@ -238,6 +261,7 @@ Evaluated live against Google Cloud Model Armor in the **`us` multi-region** (`M
 
 ## Documentation & Community
 
+- [Documentation Site](https://fmind.github.io/agia/)
 - [AGIA vs Google Cloud Model Armor](docs/model-armor-comparison.md)
 - [Custom Checks, Pre-Checks & Calibration](docs/custom-checks.md)
 - [Production Deployment Guide](docs/deployment.md)
@@ -254,7 +278,8 @@ mise run test:acceptance  # Offline black-box Allure living acceptance specs
 mise run test:e2e         # Real-browser Playwright smoke tests for /docs and /redoc
 mise run report:acceptance # Sanitize Allure results, scan leaks, render Markdown spec
 mise run check:test-diff  # Test-weakening audit and >= 90% diff branch coverage
-mise run all              # Full static checks, unit tests, acceptance specs, wheel build
+mise run all              # Full static checks, unit/acceptance tests, wheel & docs build
+mise run build:docs       # Build Zensical documentation site into site/ (--strict)
 ```
 
 ## License

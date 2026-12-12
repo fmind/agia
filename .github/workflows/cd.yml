@@ -53,6 +53,10 @@ jobs:
             python-package.sha256
           if-no-files-found: error
           retention-days: 1
+      - name: Upload tested documentation
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
 
   attest-python-package:
     name: Attest Python distributions
@@ -246,3 +250,40 @@ jobs:
             --repo "$REPOSITORY" \
             --draft=false \
             --verify-tag
+
+  publish-github-pages:
+    name: Publish release-synced GitHub Pages
+    needs:
+      - publish-python-package
+      - deploy-python-container
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write # Publish verified docs artifact to GitHub Pages.
+      id-token: write # Authenticate GitHub Pages deployment via OIDC.
+    steps:
+      - name: Check latest release tag
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          latest="$(
+            gh api --paginate "repos/$REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+              | sed 's|^refs/tags/||' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | LC_ALL=C sort -V \
+              | tail -n 1
+          )"
+          echo "tag=$latest" >> "$GITHUB_OUTPUT"
+      - name: Deploy documentation
+        id: deployment
+        if: ${{ steps.latest.outputs.tag == github.ref_name }}
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
