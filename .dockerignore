@@ -5,6 +5,7 @@
 **/.claude
 **/.gemini
 **/.git
+**/.hypothesis
 **/.pytest_cache
 **/.ruff_cache
 **/.terraform

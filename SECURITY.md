@@ -1,27 +1,26 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-AGIA is in active pre-1.0 development (`0.1.x`). Security fixes target the latest minor release on `main`.
+Only the [latest release](https://github.com/fmind/agia/releases/latest) (`0.2.x`) is supported. Fixes land on `main` and ship in the next release; older tags receive no backports.
 
-| Version | Supported |
-| ------- | --------- |
-| `0.1.x` | Yes       |
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
+Report privately through [GitHub private vulnerability reporting](https://github.com/fmind/agia/security/advisories/new) on `fmind/agia`. Include the affected version or commit, expected fail-closed behavior, and a synthetic reproduction with no real credentials or private payloads.
 
-Please do **not** open public GitHub issues for suspected security vulnerabilities (including guardrail bypasses affecting deterministic pre-checks, SSRF/host-validation gaps, log-redaction leaks, or MCP transport-security flaws).
+## Scope
 
-1. Use [GitHub Private Vulnerability Reporting](https://github.com/fmind/agia/security/advisories/new) on `fmind/agia`.
-2. Include a minimal reproduction, affected version/commit, expected fail-closed behavior, and observed behavior.
-3. Avoid sending real credentials or private production payloads in reproduction artifacts.
+In scope:
 
-We aim to acknowledge reports within 48 hours and publish a fix or mitigation guidance promptly.
+- Guardrail bypasses in `src/agia/prechecks/`, `src/agia/serializer.py`, `src/agia/engine.py`, `src/agia/api/`, `src/agia/mcp/`, and `src/agia/integrations/`.
+- Server policy-lock bypasses, DNS-rebinding `Host`/`Origin` flaws, SSRF/URI validation gaps, zero-payload audit log leaks, and `.env` loader escapes.
 
-## Security Model & Non-Goals
+Accepted trade-offs (known behavior, not vulnerabilities):
 
-- **Perimeter authentication**: `agia serve` intentionally ships no built-in HTTP authentication middleware. Bind `127.0.0.1` locally and deploy behind perimeter IAM or an API gateway (Cloud Run IAM, Apigee, Envoy, or mTLS) in production.
-- **Fail-closed posture**: Upstream Decisions API HTTP 400 safety rejections always map to `verdict="block"` (`reason="upstream_safety_block"`). Backend outages raise `BackendUnavailableError` (HTTP `503`) unless `on_backend_error="fail_open"` is explicitly configured.
-- **Zero-payload audit logging**: Audit logs (`stderr`) and OpenTelemetry spans never record raw user prompts, tool arguments, tool outputs, attachment bytes, or API keys.
-- **Strict IT-security scope**: AGIA targets AppSec and AgentSec threats (prompt injection, indirect injection, exfiltration, tool abuse, secret leakage, MCP poisoning). Responsible-AI or content-moderation bypasses are out of scope.
-- **Safe `.env` loading**: Library imports never auto-load `.env`. Explicit CLI `--env-file` loading enforces a strict key allowlist (`AGIA_*` and provider/bind variables) so process-control variables (`HTTPS_PROXY`, `LD_PRELOAD`, `PYTHONPATH`, `SSL_CERT_FILE`) are ignored.
+- **Perimeter authentication boundary**: `agia serve` ships no built-in HTTP authentication middleware; bind `127.0.0.1` locally and deploy behind Cloud Run IAM, Apigee, Envoy, or mTLS in production.
+- **Explicit `fail_open` degradation**: `on_backend_error="fail_open"` is opt-in and degrades to `verdict="allow"` only on retryable backend outages.
+- **Strict IT-security scope**: Responsible-AI, toxicity, and content-moderation bypasses are intentionally out of scope.
+
+Out of scope:
+
+- Upstream `gemini-decision-1`, `google-genai`, FastAPI, Granian, or MCP SDK vulnerabilities (report those upstream).

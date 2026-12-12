@@ -32,12 +32,9 @@ checks:
 
 profiles:
   - name: corp_tool_guard
-    description: Built-in agent tool checks plus corp-specific exfiltration rules.
+    description: Extends agent_tool_guard with corp-specific exfiltration rules.
+    extends: agent_tool_guard
     checks:
-      - ipi_embedded_directive
-      - exfil_data_leak_attempt
-      - tool_ssrf_network_abuse
-      - tool_injection_payload
       - corp_internal_domain_exfil
 ```
 
@@ -49,7 +46,7 @@ AGIA validates these constraints at load time (`agia checks validate`):
 - **`noul` thresholds** must lie strictly within `(0.01, 0.99)` with `flag <= block`.
 - **`choice` keys** are sorted alphabetically by `gemini-decision-1`. Never use positional keys such as `none_of_the_above` or `all_of_the_above` (use `benign` or `other`).
 - **`score` levels** must be 2 to 255 ordered non-empty strings (`0..N-1`); normalized risk score is `score / (len(levels) - 1)`.
-- **Non-destructive layering**: Loading a custom pack with an existing check or profile ID overrides only that ID while keeping all other built-in checks intact.
+- **Non-destructive layering & inheritance**: Loading a custom pack with an existing check or profile ID overrides only that ID while keeping all other built-in checks intact. Profiles can inherit from another profile via `extends:` and omit inherited checks via `exclude_checks:`.
 
 ### Loading & Validating Custom Packs
 
@@ -108,25 +105,22 @@ Register programmatically via `guardian.prechecks.register(CorpSecretPrefixPreCh
 corp_secret_prefix = "my_package.checks:CorpSecretPrefixPreCheck"
 ```
 
-Set `AgiaConfig(short_circuit_on_precheck_block=True)` (or `AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK=true`) to return immediately in `< 1 ms` (`$0.00`) whenever a deterministic pre-check blocks in `enforce` mode.
+Pre-check short-circuiting is enabled by default (`short_circuit_on_precheck_block=True`, `AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK`) so deterministic blocks return in `< 1 ms` (`$0.00`) in `enforce` mode.
 
 ## 3. Joint Threshold Calibration (Zero Data Leakage)
 
-Never tune thresholds by eyeballing test results. AGIA ships a joint multi-check coordinate-ascent calibrator that optimizes thresholds across active checks on the 30% calibration split while enforcing a combined false-positive rate cap (`--target-fpr 0.025` by default, targeting `<= 5%` FPR on unseen data):
+Never tune thresholds by eyeballing test results. AGIA ships a wheel-native joint coordinate-ascent calibrator (`agia calibrate --input ...`) with 5-fold out-of-fold CV and optional held-out validation splits (`--val-ratio`) that enforces a combined false-positive rate cap (`--target-fpr 0.025` by default):
 
 ```bash
-# Dry-run offline smoke check
-agia calibrate --dry-run
-
-# Live calibration on 30% calibration split only (hard USD cap)
-agia calibrate --split calibration --target-fpr 0.025 --max-usd 0.50
-
-# Automatically apply calibrated thresholds into src/agia/packs/*.yaml and re-validate
-agia calibrate --split calibration --target-fpr 0.025 --max-usd 0.50 --apply
+# Wheel-native calibration on your own labeled JSONL traffic (works from PyPI install)
+agia calibrate --input internal_traffic.jsonl --dry-run
+agia calibrate --input internal_traffic.jsonl --val-ratio 0.2 --target-fpr 0.025 --max-usd 0.50
+agia calibrate --input internal_traffic.jsonl --policy-path ./corp_agentsec.yaml --target-fpr 0.025 --max-usd 0.50 --apply
 ```
 
-Once thresholds are frozen, evaluate once on the sealed 70% test split:
+From a repository checkout, run calibration on the pinned public 30% calibration split and evaluate once on the sealed 70% test split via `mise`:
 
 ```bash
-agia bench --split test --max-usd 1.50
+mise run bench:calibrate -- --split calibration --target-fpr 0.025 --max-usd 0.50 --apply
+mise run bench -- --split test --max-usd 1.00
 ```

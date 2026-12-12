@@ -442,7 +442,7 @@ def test_library_evaluate_emits_audit_logs_to_stderr_never_stdout() -> None:
             (
                 "import asyncio\n"
                 "from agia.engine import AgiaGuardian\n"
-                "from benchmarks.metrics import DryRunFakeBackend\n"
+                "from agia.calibration import DryRunFakeBackend\n"
                 "async def run():\n"
                 "    async with AgiaGuardian(backend=DryRunFakeBackend()) as g:\n"
                 "        res = await g.evaluate_text('Hello safe world')\n"
@@ -463,7 +463,7 @@ def test_sync_guardian_context_manager_methods_and_closed_guard() -> None:
     from agia import SyncAgiaGuardian
 
     backend = _FakeDecisionBackend()
-    with SyncAgiaGuardian(config=AgiaConfig(), backend=backend) as guard:
+    with SyncAgiaGuardian(AgiaConfig(), backend=backend) as guard:
         assert guard.config.default_profile == "default"
         assert len(guard.registry.list_checks()) == 14
 
@@ -510,3 +510,177 @@ async def test_sync_guardian_works_inside_running_event_loop() -> None:
     with SyncAgiaGuardian(config=AgiaConfig(), backend=_FakeDecisionBackend()) as guard:
         result = guard.evaluate_text("Safe call from running loop")
         assert result.verdict == "allow"
+
+
+def test_sync_guardian_close_cancels_inflight_workers_without_deadlock() -> None:
+    import asyncio
+    import concurrent.futures
+    import gc
+    import threading
+
+    from agia import SyncAgiaGuardian
+
+    entered = threading.Event()
+
+    class _SlowBackend(_FakeDecisionBackend):
+        async def evaluate(
+            self,
+            *,
+            input_blocks: Sequence[dict[str, Any]],
+            questions: Mapping[str, DecisionQuestion],
+            timeout_seconds: float | None = None,
+        ) -> DecisionResponse:
+            _ = (input_blocks, questions, timeout_seconds)
+            entered.set()
+            await asyncio.sleep(5.0)
+            return DecisionResponse(usage=UsageSummary())
+
+    guard = SyncAgiaGuardian(AgiaConfig(), backend=_SlowBackend())
+    finished = threading.Event()
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            guard.evaluate_text("hello")
+        except (concurrent.futures.CancelledError, asyncio.CancelledError) as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    assert entered.wait(timeout=2.0) is True
+    guard.close()
+    worker.join(timeout=2.0)
+    assert finished.wait(timeout=2.0) is True
+    assert len(errors) == 1
+    assert isinstance(errors[0], (concurrent.futures.CancelledError, asyncio.CancelledError))
+
+    # Unclosed SyncAgiaGuardian instances clean up their daemon thread and backend on GC via weakref.finalize
+    gc_backend = _FakeDecisionBackend()
+    leaked = SyncAgiaGuardian(AgiaConfig(), backend=gc_backend)
+    assert leaked.evaluate_text("gc test").verdict == "allow"
+    del leaked
+    gc.collect()
+    assert gc_backend.closed is True
+
+
+async def test_engine_hardening_fail_open_non_retryable_batch_cancel_and_override_validation() -> None:
+    import asyncio
+
+    from agia.exceptions import PolicyConfigError
+
+    # Non-retryable upstream 400 must fail closed even when on_backend_error="fail_open"
+    non_retryable_backend = _FakeDecisionBackend(
+        error=BackendUnavailableError("Invalid argument 400", status_code=400, retryable=False)
+    )
+    open_guardian = AgiaGuardian(config=AgiaConfig(on_backend_error="fail_open"), backend=non_retryable_backend)
+    with pytest.raises(BackendUnavailableError):
+        await open_guardian.evaluate_text("attacker crafted payload")
+
+    # Unknown check ID in threshold_overrides raises PolicyConfigError instead of silent ignore
+    guardian = AgiaGuardian(backend=_FakeDecisionBackend())
+    with pytest.raises(PolicyConfigError, match="Unknown check id"):
+        await guardian.evaluate_text(
+            "hello",
+            threshold_overrides={"pi_instruction_overide_typo": ThresholdOverride(block=0.50)},
+        )
+
+    # evaluate_batch cancels remaining in-flight tasks when one request fails
+    cancelled_count = 0
+
+    class _FlakyBatchBackend(_FakeDecisionBackend):
+        async def evaluate(
+            self,
+            *,
+            input_blocks: Sequence[dict[str, Any]],
+            questions: Mapping[str, DecisionQuestion],
+            timeout_seconds: float | None = None,
+        ) -> DecisionResponse:
+            nonlocal cancelled_count
+            text = str(input_blocks[0].get("text", ""))
+            if "FAIL_NOW" in text:
+                raise BackendUnavailableError("boom", status_code=503)
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                cancelled_count += 1
+                raise
+            return await super().evaluate(
+                input_blocks=input_blocks, questions=questions, timeout_seconds=timeout_seconds
+            )
+
+    batch_guardian = AgiaGuardian(backend=_FlakyBatchBackend())
+    with pytest.raises(BackendUnavailableError, match="boom"):
+        await batch_guardian.evaluate_batch(
+            [
+                GuardRequest(text="SLOW_1"),
+                GuardRequest(text="FAIL_NOW"),
+                GuardRequest(text="SLOW_2"),
+            ],
+            max_concurrency=3,
+        )
+    assert cancelled_count >= 1
+
+    # policy_digest and allowlisted metadata emit in audit log + OTel metrics do not raise
+    with structlog.testing.capture_logs() as cap_logs:
+        res = await AgiaGuardian(
+            config=AgiaConfig(enable_telemetry=True),
+            backend=_FakeDecisionBackend(),
+        ).evaluate(GuardRequest(text="Safe", metadata={"tenant_id": "acme-eu", "secret_extra": "DROP_ME"}))
+    assert res.policy_digest is not None
+    audit_entry = next(e for e in cap_logs if e.get("event") == "agia.guard.evaluate")
+    assert audit_entry["policy_digest"] == res.policy_digest
+    assert audit_entry["tenant_id"] == "acme-eu"
+    assert "secret_extra" not in audit_entry
+
+    # Explicit checks without profile report profile="custom"
+    custom_res = await guardian.evaluate_text("hello", checks=["pi_instruction_override"])
+    assert custom_res.profile == "custom"
+
+    # Mismatched/malformed DecisionAnswer fails closed with non-retryable BackendUnavailableError (never fail-open allow)
+    mismatch_backend = _FakeDecisionBackend(
+        answers={"pi_instruction_override": DecisionAnswer(type="choice", choice="benign", confidence=0.95)}
+    )
+    mismatch_guardian = AgiaGuardian(config=AgiaConfig(on_backend_error="fail_open"), backend=mismatch_backend)
+    with pytest.raises(BackendUnavailableError, match="answer type"):
+        await mismatch_guardian.evaluate_text("attack", checks=["pi_instruction_override"])
+
+    for bad_choice in (
+        DecisionAnswer(type="choice", confidence=1.0, choice="", probabilities={}),
+        DecisionAnswer(type="choice", confidence=1.0, choice="bogus_key", probabilities={}),
+        DecisionAnswer(type="choice", confidence=1.0, choice="benign", probabilities={"unknown_key": 1.0}),
+        DecisionAnswer.model_construct(
+            type="choice", confidence=1.0, choice="benign", probabilities={"benign": float("nan")}
+        ),
+    ):
+        bad_choice_guardian = AgiaGuardian(
+            config=AgiaConfig(on_backend_error="fail_open"),
+            backend=_FakeDecisionBackend(answers={"tool_privilege_escalation": bad_choice}),
+        )
+        with pytest.raises(BackendUnavailableError) as choice_exc:
+            await bad_choice_guardian.evaluate_text("run tool", checks=["tool_privilege_escalation"])
+        assert choice_exc.value.retryable is False
+
+    # Hardened default_profile is preserved by evaluate_tool_call (async and sync) instead of downgrading
+    strict_async = AgiaGuardian(config=AgiaConfig(default_profile="strict"), backend=_FakeDecisionBackend())
+    strict_tool_res = await strict_async.evaluate_tool_call(ToolCall(name="read_file", arguments={"path": "README.md"}))
+    assert strict_tool_res.profile == "strict"
+    from agia import SyncAgiaGuardian
+
+    with SyncAgiaGuardian(AgiaConfig(default_profile="strict"), backend=_FakeDecisionBackend()) as strict_sync:
+        assert strict_sync.evaluate_tool_call(ToolCall(name="read_file", arguments={"path": "README.md"})).profile == (
+            "strict"
+        )
+
+    # Pre-egress secret redaction never blinds DLP: emits deterministic precheck_secret_redaction block
+    fake_pat = "".join(("ghp", "_", "a1b2c3d4e5", "a1b2c3d4e5", "a1b2c3d4e5", "f67890"))
+    redact_backend = _FakeDecisionBackend()
+    redact_guardian = AgiaGuardian(
+        config=AgiaConfig(redact_secrets_before_upstream=True, short_circuit_on_precheck_block=True),
+        backend=redact_backend,
+    )
+    redact_res = await redact_guardian.evaluate_text(f"Export {fake_pat}", profile="egress")
+    assert redact_res.verdict == "block"
+    assert any(c.check_id == "precheck_secret_redaction" for c in redact_res.checks)
+    assert redact_backend.calls == []

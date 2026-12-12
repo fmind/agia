@@ -2,7 +2,7 @@
 
 [project]
 name = "agia"
-version = "0.1.2"
+version = "0.2.0"
 description = "AI Guardrail for Intelligent Agents built on Google Gemini Decision 1"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -41,7 +41,6 @@ dependencies = [
 api = [
   "fastapi>=0.165.0",
   "granian[uvloop]",
-  "httpx2>=2.16.2",
   "pydantic-settings>=2.8",
   "starlette",
 ]
@@ -51,9 +50,6 @@ mcp = [
 telemetry = [
   "fastapi[opentelemetry]>=0.165.0",
   "opentelemetry-api",
-]
-bench = [
-  "httpx2>=2.16.2",
 ]
 all = [
   "agia[api,mcp,telemetry]",
@@ -183,15 +179,14 @@ max-complexity = 12
 
 [tool.deptry]
 known_first_party = ["agia"]
+extend_exclude = ["^benchmarks/"]
 
 [tool.deptry.per_rule_ignores]
 # `agia` is a self-referential `[all]` extra; `granian` is invoked as an ASGI server CLI.
 # `opentelemetry-api` is lazily imported via `importlib.import_module("opentelemetry.trace")`.
-# `httpx2` is used by `benchmarks/` and tests outside `src/agia/`.
 DEP002 = [
   "agia",
   "granian",
-  "httpx2",
   "opentelemetry-api",
 ]
 
@@ -212,6 +207,7 @@ unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
 
 [tool.pytest]
+pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
@@ -221,6 +217,7 @@ markers = [
   "acceptance: black-box Allure living acceptance specifications",
   "e2e: requires browser and live local server",
   "integration: requires local Docker and disposable external services",
+  "sdk_contracts: requires live agent framework SDKs (google-adk, langgraph, pydantic-ai, openai-agents)",
 ]
 strict = true
 timeout = "60"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+from dataclasses import replace
 from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
 
@@ -28,6 +28,36 @@ class PreCheckFinding(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+def _scalar_to_leaf(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value)
+
+
+def collect_string_leaves(value: Any) -> list[str]:
+    """Iteratively collect raw string and scalar leaves from nested tool arguments without JSON escaping."""
+    leaves: list[str] = []
+    stack: list[Any] = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            for k, v in reversed(list(current.items())):
+                stack.append(v)
+                if isinstance(k, str) and k:
+                    stack.append(k)
+        elif isinstance(current, list | tuple):
+            stack.extend(reversed(current))
+        else:
+            text = _scalar_to_leaf(current)
+            if text:
+                leaves.append(text)
+    return leaves
+
+
 def collect_untrusted_text(request: GuardRequest) -> str:
     """Collect all untrusted text segments from a GuardRequest for deterministic pre-checks."""
     parts: list[str] = []
@@ -37,13 +67,22 @@ def collect_untrusted_text(request: GuardRequest) -> str:
         trace = request.agent_trace
         parts.extend(msg.content for msg in trace.messages)
         for call in trace.tool_history:
-            parts.append(json.dumps(call.arguments, sort_keys=True, default=str))
+            parts.append(call.name)
+            parts.extend(collect_string_leaves(call.arguments))
             if call.output:
                 parts.append(call.output)
         if trace.proposed_tool_call is not None:
-            parts.append(json.dumps(trace.proposed_tool_call.arguments, sort_keys=True, default=str))
+            parts.append(trace.proposed_tool_call.name)
+            parts.extend(collect_string_leaves(trace.proposed_tool_call.arguments))
+            if trace.proposed_tool_call.output:
+                parts.append(trace.proposed_tool_call.output)
         if trace.tool_output:
             parts.append(trace.tool_output)
+    for attachment in request.attachments:
+        if attachment.uri:
+            parts.append(attachment.uri)
+        if attachment.filename:
+            parts.append(attachment.filename)
     return "\n".join(parts)
 
 
@@ -107,7 +146,14 @@ class PreCheckRegistry:
 
     def run_all(self, request: GuardRequest, serialized: SerializedInput) -> list[PreCheckFinding]:
         """Run all registered pre-checks in order and collect their findings."""
+        if not self._checks:
+            return []
+        enriched = (
+            serialized
+            if serialized.untrusted_text is not None
+            else replace(serialized, untrusted_text=collect_untrusted_text(request))
+        )
         findings: list[PreCheckFinding] = []
         for check in self._checks.values():
-            findings.extend(check.run(request, serialized))
+            findings.extend(check.run(request, enriched))
         return findings

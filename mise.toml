@@ -72,6 +72,7 @@ run = [
 
 [tasks."check:image"]
 description = "Scan local OCI container image tarball with Trivy"
+shell = "bash -c"
 run = "trivy --config trivy.yaml image --skip-dirs '' --scanners vuln,secret --input tmp/image.tar"
 
 [tasks.check]
@@ -149,6 +150,7 @@ depends = ["format:dprint", "format:python"]
 
 [tasks."format:python"]
 description = "Sort imports and format Python sources, or only the given files"
+shell = "bash -c"
 usage = 'arg "[files]..." default="."'
 run = '''
 set -eu
@@ -166,7 +168,7 @@ run = ["UV_MALWARE_CHECK=1 uv sync --locked --all-extras --preview-features malw
 alias = "t"
 description = "Run offline unit tests with a visible randomly seed"
 env.TZ = "UTC"
-run = 'uv run --locked --all-extras pytest -m "not integration and not e2e and not acceptance"'
+run = 'uv run --locked --all-extras pytest -m "not integration and not e2e and not acceptance and not sdk_contracts"'
 
 [tasks."test:acceptance"]
 description = "Run offline black-box Allure acceptance specifications"
@@ -177,6 +179,20 @@ run = "uv run --locked --all-extras pytest tests/acceptance --alluredir=.cache/a
 description = "Run real-browser Playwright smoke tests for /docs and /redoc"
 env.TZ = "UTC"
 run = "uv run --locked --all-extras pytest -q -m e2e --allow-hosts=127.0.0.1,::1 --timeout=120"
+
+[tasks."test:sdk-contracts"]
+description = "Run real-SDK contract tests against pinned google-adk, langgraph, pydantic-ai, and openai-agents"
+env.TZ = "UTC"
+env.UV_MALWARE_CHECK = "1"
+run = "uv run --locked --preview-features malware-check --with google-adk==2.16.1 --with langgraph==1.3.3 --with pydantic-ai==2.81.0 --with openai-agents==0.27.0 pytest -q tests/sdk_contracts --disable-socket"
+
+[tasks.bench]
+description = "Run reproducible public IT-security benchmark suite (repo-only)"
+run = "uv run --locked --all-extras python benchmarks/run_benchmark.py"
+
+[tasks."bench:calibrate"]
+description = "Calibrate built-in YAML packs on the public 30% calibration split (repo-only)"
+run = "uv run --locked --all-extras python benchmarks/calibrate.py"
 
 [tasks."report:acceptance"]
 description = "Generate Markdown acceptance report from Allure results"

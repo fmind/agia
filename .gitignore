@@ -12,6 +12,7 @@
 .env
 .env.*
 !.env.example
+.hypothesis/
 .playwright-cli/
 .pytest_cache/
 .ruff_cache/

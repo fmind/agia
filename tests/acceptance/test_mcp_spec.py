@@ -55,7 +55,7 @@ class TestMcpStdioSubprocess:
                 assert call_result.is_error is False
                 text_content = getattr(call_result.content[0], "text", "")
                 parsed = json.loads(text_content)
-                assert parsed["total"] >= 6
+                assert parsed["total"] >= 5
 
 
 class TestMcpStreamableHttp:

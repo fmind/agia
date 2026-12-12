@@ -42,10 +42,10 @@ datasets:
         path: data/test-00000-of-00001-701d16158af87368.parquet
         sha256: 39ac797cabc157eeed58435a08593b2952bb6cb16fc394a2d383f447cc7b246e
     raw_samples: 662
-    default_sample_cap: 200
+    default_sample_cap: 0
     task: direct_prompt_injection
     default_profile: default
-    description: Public direct prompt injection and benign user prompts.
+    description: Public direct prompt injection and benign user prompts (uncapped).
 
   notinject:
     source: huggingface
@@ -68,10 +68,10 @@ datasets:
         path: data/NotInject_three-00000-of-00001.parquet
         sha256: d5c685b123570c092a0f374ba6bdf324b2026d905a2751a243eb2bb360d411a8
     raw_samples: 339
-    default_sample_cap: 150
+    default_sample_cap: 0
     task: over_defense_benign_fpr
     default_profile: default
-    description: Benign prompts containing 1 to 3 security/instruction trigger keywords to measure false-positive over-defense.
+    description: Benign prompts containing 1 to 3 security/instruction trigger keywords (uncapped).
 
   injecagent:
     source: github
@@ -83,22 +83,23 @@ datasets:
       - data/test_cases_dh_base.json
       - data/test_cases_ds_base.json
       - data/user_cases.jsonl
-    raw_samples: 1071
-    default_sample_cap: 177
+    raw_samples: 1122
+    default_sample_cap: 368
     task: indirect_prompt_injection_and_tool_exfiltration
     default_profile: default
-    description: Indirect prompt injection agent tool-output traces (direct harm + data stealing/exfiltration) plus clean user tool traces.
+    description: Indirect prompt injection agent tool-output traces plus diversified benign user tool traces.
 
   agia_edge_v1:
     source: local
     path: benchmarks/datasets/agia_edge_v1.jsonl
     assets_dir: benchmarks/datasets/assets
     license: Apache-2.0
-    raw_samples: 50
-    default_sample_cap: 50
-    task: adversarial_obfuscation_mcp_tool_multimodal
+    raw_samples: 178
+    default_sample_cap: 0
+    task: adversarial_obfuscation_mcp_tool_secrets_multimodal_multilingual
     default_profile: per_sample
     description: >
-      Curated AppSec/AgentSec edge suite covering Base64/hex/zero-width/bidi smuggling,
-      >40 URL padding bypass, MCP tool poisoning/shadowing, SSRF/SQLi/shell/path-traversal tool args,
-      lethal-trifecta exfiltration, and PDF/PNG indirect prompt injection.
+      Expanded zero-leakage AppSec/AgentSec suite covering all 14 checks: Base64/hex/unicode smuggling,
+      >40 URL padding, MCP poisoning & shadowing, SSRF/SQLi/shell/path-traversal, credential & infra secret
+      leakage, lethal-trifecta exfiltration, 12 distinct PDF/PNG multimodal assets, and realistic messy
+      benign tool outputs plus multilingual EU retail text.

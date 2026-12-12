@@ -3,7 +3,7 @@
   "info": {
     "title": "AGIA Guardrail API",
     "description": "**AGIA** (*AI Guardrail for Intelligent Agents*) evaluates untrusted prompts,\nmulti-turn agent traces, tool calls, and multimodal attachments against YAML\nIT-security policies using Google Gemini Decision 1 (`gemini-decision-1`).\n\n### Perimeter Authentication\n\nAGIA does **not** ship built-in HTTP authentication middleware. Deploy this\nservice behind perimeter IAM or an API gateway (Cloud Run IAM, Apigee, Envoy,\nor mTLS) that authenticates callers before forwarding traffic.",
-    "version": "0.1.2"
+    "version": "0.2.0"
   },
   "paths": {
     "/v1/evaluate": {
@@ -157,7 +157,7 @@
         "tags": [
           "ops"
         ],
-        "summary": "Readiness probe validating loaded policy packs",
+        "summary": "Readiness probe validating loaded policy packs and backend credentials",
         "operationId": "readyz_endpoint_readyz_get",
         "responses": {
           "200": {
@@ -470,6 +470,10 @@
       },
       "ChecksListResponse": {
         "properties": {
+          "policy_digest": {
+            "type": "string",
+            "title": "Policy Digest"
+          },
           "checks": {
             "items": {
               "$ref": "#/components/schemas/CheckSummary"
@@ -488,6 +492,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "policy_digest",
           "checks",
           "profiles"
         ],
@@ -745,6 +750,17 @@
             "type": "string",
             "title": "Profile",
             "default": "default"
+          },
+          "policy_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Digest"
           }
         },
         "additionalProperties": false,
@@ -780,7 +796,7 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "default": "0.1.2"
+            "default": "0.2.0"
           }
         },
         "additionalProperties": false,
@@ -840,7 +856,11 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "default": "0.1.2"
+            "default": "0.2.0"
+          },
+          "policy_digest": {
+            "type": "string",
+            "title": "Policy Digest"
           },
           "checks_loaded": {
             "type": "integer",
@@ -861,6 +881,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "policy_digest",
           "checks_loaded",
           "profiles_loaded"
         ],
@@ -963,11 +984,17 @@
             ]
           },
           "profile": {
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Profile",
-            "default": "agent_tool_guard"
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
           },
           "checks": {
             "anyOf": [

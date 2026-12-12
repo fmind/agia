@@ -16,10 +16,10 @@ ENV UV_PYTHON_DOWNLOADS=never
 RUN --mount=type=cache,target=/root/.cache/uv \
   --mount=type=bind,source=uv.lock,target=uv.lock \
   --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-  uv sync --locked --no-install-project --no-dev --extra api --extra mcp
+  uv sync --locked --no-install-project --no-dev --extra api --extra mcp --extra telemetry
 COPY . /app
 RUN --mount=type=cache,target=/root/.cache/uv \
-  uv sync --locked --no-dev --no-editable --extra api --extra mcp
+  uv sync --locked --no-dev --no-editable --extra api --extra mcp --extra telemetry
 
 # Distroless cc-debian13 provides libgcc_s.so.1 required by uv standalone Python plus CA certs and UID 65532.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
@@ -27,6 +27,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV HOST=0.0.0.0
 ENV PORT=8080
+ENV AGIA_API_DOCS_ENABLED=false
 WORKDIR /app
 # Root-owned: the runtime nonroot user can read and execute the interpreter and venv but never rewrite them.
 COPY --from=build /python /python
@@ -35,5 +36,5 @@ USER 65532:65532
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+  CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8080\")}/healthz', timeout=2)"]
 ENTRYPOINT ["agia", "serve"]

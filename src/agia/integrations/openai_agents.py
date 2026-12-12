@@ -7,10 +7,19 @@ import importlib
 import inspect
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 from agia.config import EnforcementMode
-from agia.models import AgentTrace, ConversationMessage, GuardRequest, GuardResult, MessageRole, ToolCall
+from agia.engine import GuardianLike
+from agia.integrations._common import build_tool_block_payload, parse_tool_args, stringify_value
+from agia.models import (
+    AgentTrace,
+    Attachment,
+    ConversationMessage,
+    GuardRequest,
+    ToolCall,
+    normalize_message_role,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,29 +30,66 @@ class AgiaGuardrailOutput:
     tripwire_triggered: bool
 
 
-class _GuardianLike(Protocol):
-    async def evaluate(self, request: GuardRequest) -> GuardResult: ...
+def _extract_item_parts(content: Any, attachments: list[Attachment]) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for part in content:
+            if not isinstance(part, dict):
+                if isinstance(part, str) and part:
+                    chunks.append(part)
+                elif part is not None:
+                    chunks.append(stringify_value(part))
+                continue
+            matched = False
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                chunks.append(text)
+                matched = True
+            raw_img = part.get("image_url") or part.get("file_data")
+            img_url = raw_img.get("url") if isinstance(raw_img, dict) else raw_img
+            if isinstance(img_url, str) and img_url.strip():
+                att = Attachment.from_data_url(img_url)
+                if att is not None:
+                    attachments.append(att)
+                else:
+                    chunks.append(img_url)
+                matched = True
+            if not matched and part:
+                chunks.append(stringify_value(part))
+        return "\n".join(chunks)
+    return ""
 
-    async def evaluate_tool_call(
-        self,
-        tool_call: ToolCall,
-        *,
-        trace: AgentTrace | None = None,
-        profile: str = "agent_tool_guard",
-        checks: list[str] | None = None,
-        enforcement_mode: EnforcementMode | None = None,
-    ) -> GuardResult: ...
 
-
-def _to_role(raw_role: Any) -> MessageRole:
-    role = str(raw_role or "user").lower()
-    if role == "system":
-        return "system"
-    if role == "assistant":
-        return "assistant"
-    if role == "tool":
-        return "tool"
-    return "user"
+def _consume_sequence_item(
+    item: Any,
+    messages: list[ConversationMessage],
+    tool_history: list[ToolCall],
+    attachments: list[Attachment],
+) -> None:
+    if not isinstance(item, dict):
+        messages.append(ConversationMessage(role="user", content=stringify_value(item)))
+        return
+    item_type = str(item.get("type") or "").lower()
+    if item_type == "function_call_output":
+        out_val = item.get("output")
+        out_str = stringify_value(out_val) if out_val is not None else ""
+        if out_str:
+            tool_history.append(ToolCall(name=str(item.get("name") or "tool"), output=out_str))
+            messages.append(ConversationMessage(role="tool", content=out_str))
+        return
+    if item_type == "function_call":
+        name = str(item.get("name") or "tool")
+        tool_history.append(ToolCall(name=name, arguments=parse_tool_args(item.get("arguments"))))
+        return
+    role = normalize_message_role(item.get("role"))
+    before_att = len(attachments)
+    joined = _extract_item_parts(item.get("content"), attachments)
+    if joined:
+        messages.append(ConversationMessage(role=role, content=joined))
+    elif len(attachments) == before_att and item:
+        messages.append(ConversationMessage(role=role, content=stringify_value(item)))
 
 
 def _extract_input_request(
@@ -53,6 +99,8 @@ def _extract_input_request(
     checks: list[str] | None,
     enforcement_mode: EnforcementMode | None,
 ) -> GuardRequest | None:
+    if input_data is None:
+        return None
     if isinstance(input_data, str):
         if not input_data.strip():
             return None
@@ -63,30 +111,36 @@ def _extract_input_request(
             enforcement_mode=enforcement_mode,
         )
     if isinstance(input_data, Sequence) and not isinstance(input_data, (bytes, bytearray)):
+        if not input_data:
+            return None
         messages: list[ConversationMessage] = []
+        tool_history: list[ToolCall] = []
+        attachments: list[Attachment] = []
         for item in input_data:
-            if not isinstance(item, dict):
-                continue
-            role = _to_role(item.get("role"))
-            content = item.get("content")
-            if isinstance(content, str) and content:
-                messages.append(ConversationMessage(role=role, content=content))
-            elif isinstance(content, list):
-                joined = "\n".join(
-                    str(part.get("text", ""))
-                    for part in content
-                    if isinstance(part, dict) and isinstance(part.get("text"), str) and part.get("text")
-                )
-                if joined:
-                    messages.append(ConversationMessage(role=role, content=joined))
-        if messages:
+            _consume_sequence_item(item, messages, tool_history, attachments)
+        if messages or tool_history or attachments:
             return GuardRequest(
-                agent_trace=AgentTrace(messages=messages),
+                agent_trace=AgentTrace(messages=messages, tool_history=tool_history)
+                if (messages or tool_history)
+                else None,
+                attachments=attachments,
                 profile=profile,
                 checks=checks,
                 enforcement_mode=enforcement_mode,
             )
-    return None
+        return GuardRequest(
+            text=stringify_value(list(input_data)),
+            profile=profile,
+            checks=checks,
+            enforcement_mode=enforcement_mode,
+        )
+    serialized = stringify_value(input_data)
+    return GuardRequest(
+        text=serialized,
+        profile=profile,
+        checks=checks,
+        enforcement_mode=enforcement_mode,
+    )
 
 
 def _wrap_sdk_output(*, output_info: dict[str, Any], tripwire_triggered: bool) -> Any:
@@ -101,7 +155,7 @@ def _wrap_sdk_output(*, output_info: dict[str, Any], tripwire_triggered: bool) -
 
 
 def make_openai_input_guardrail(
-    guardian: _GuardianLike,
+    guardian: GuardianLike,
     *,
     profile: str = "ingress",
     checks: list[str] | None = None,
@@ -129,7 +183,7 @@ def make_openai_input_guardrail(
 
 
 def make_openai_output_guardrail(
-    guardian: _GuardianLike,
+    guardian: GuardianLike,
     *,
     profile: str = "egress",
     checks: list[str] | None = None,
@@ -139,7 +193,7 @@ def make_openai_output_guardrail(
 
     async def agia_output_guardrail(ctx: Any, agent: Any, agent_output: Any) -> Any:
         _ = (ctx, agent)
-        text = agent_output if isinstance(agent_output, str) else str(agent_output)
+        text = stringify_value(agent_output) if agent_output is not None else ""
         if not text.strip():
             return _wrap_sdk_output(output_info={"verdict": "allow"}, tripwire_triggered=False)
         result = await guardian.evaluate(
@@ -159,9 +213,9 @@ def make_openai_output_guardrail(
 
 
 def make_openai_tool_guard(
-    guardian: _GuardianLike,
+    guardian: GuardianLike,
     *,
-    profile: str = "agent_tool_guard",
+    profile: str | None = None,
     checks: list[str] | None = None,
     enforcement_mode: EnforcementMode | None = None,
     block_message: str = "Tool execution blocked by AGIA security guardrail.",
@@ -189,12 +243,7 @@ def make_openai_tool_guard(
                 enforcement_mode=enforcement_mode,
             )
             if result.verdict == "block":
-                return {
-                    "blocked": True,
-                    "error": block_message,
-                    "verdict": result.verdict,
-                    "blocked_checks": [c.check_id for c in result.checks if c.verdict == "block"],
-                }
+                return build_tool_block_payload(block_message, result, include_blocked_checks=True)
             return await func(*args, **kwargs)
 
         return wrapped

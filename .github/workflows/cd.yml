@@ -180,10 +180,14 @@ jobs:
           while IFS=$'\t' read -r platform digest; do
             trivy --config trivy.yaml image --skip-dirs '' --scanners vuln,secret --platform "$platform" --format cyclonedx --output "$RUNNER_TEMP/sbom-${platform//\//-}.cdx.json" "$IMAGE_REPOSITORY@$digest"
           done < "$RUNNER_TEMP/platforms.tsv"
-      - name: Sign image
-        run: cosign sign --yes "$IMAGE"
-      - name: Verify image signature
-        run: cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE"
+      - name: Sign image and platform manifests
+        run: cosign sign --yes --recursive "$IMAGE"
+      - name: Verify image and platform signatures
+        run: |
+          cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE"
+          while IFS=$'\t' read -r _platform digest; do
+            cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE_REPOSITORY@$digest"
+          done < "$RUNNER_TEMP/platforms.tsv"
       - name: Attest platform SBOMs
         run: |
           while IFS=$'\t' read -r platform digest; do
@@ -202,11 +206,24 @@ jobs:
           push-to-registry: true
       - name: Promote verified image
         env:
+          GH_TOKEN: ${{ github.token }}
           IMAGE_REPOSITORY: ${{ steps.image.outputs.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "Invalid image release tag" >&2; exit 1; }
-          docker buildx imagetools create --prefer-index=false --tag "$IMAGE_REPOSITORY:$RELEASE_TAG" --tag "$IMAGE_REPOSITORY:latest" "$IMAGE"
+          latest="$(
+            gh api --paginate "repos/$REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+              | sed 's|^refs/tags/||' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | LC_ALL=C sort -V \
+              | tail -n 1
+          )"
+          if [ "$latest" = "$RELEASE_TAG" ]; then
+            docker buildx imagetools create --prefer-index=false --tag "$IMAGE_REPOSITORY:$RELEASE_TAG" --tag "$IMAGE_REPOSITORY:latest" "$IMAGE"
+          else
+            docker buildx imagetools create --prefer-index=false --tag "$IMAGE_REPOSITORY:$RELEASE_TAG" "$IMAGE"
+          fi
 
   publish-github-release:
     name: Publish verified GitHub release

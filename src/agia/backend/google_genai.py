@@ -9,17 +9,19 @@ import os
 import random
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import structlog
 from google import genai
+from google.genai.types import HttpOptions, HttpRetryOptions
 from pydantic import ValidationError
 
 from agia.backend.base import UPSTREAM_SAFETY_CODES, calculate_input_cost_usd
 from agia.config import ProviderConfig
 from agia.exceptions import BackendUnavailableError, PolicyConfigError, UpstreamSafetyBlockError
 from agia.models import DecisionAnswer, DecisionQuestion, DecisionResponse, UsageSummary
+from agia.observability import ensure_stderr_logging
 
 logger = structlog.get_logger(__name__)
 
@@ -119,6 +121,21 @@ def _is_retryable_exception(exc: BaseException, status_code: int | None) -> bool
     return any(token in exc_name for token in ("timeout", "transport", "connect", "network", "remoteprotocol"))
 
 
+def _extract_retry_after_seconds(exc: BaseException) -> float | None:
+    raw_response = getattr(exc, "raw_response", None)
+    headers = getattr(raw_response, "headers", None) if raw_response is not None else getattr(exc, "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+    for key, val in headers.items():
+        if str(key).lower() == "retry-after":
+            try:
+                parsed = float(val)
+                return parsed if math.isfinite(parsed) and parsed >= 0.0 else None
+            except TypeError, ValueError:
+                return None
+    return None
+
+
 def _compute_backoff_seconds(attempt: int, base: float, maximum: float) -> float:
     exp_delay = min(maximum, base * (2**attempt))
     if exp_delay <= 0.0:
@@ -170,9 +187,12 @@ def _to_finite_float(raw: Any, *, field_name: str, minimum: float = 0.0, maximum
     return val
 
 
-def _parse_single_answer(key: str, ans: Any) -> DecisionAnswer | None:
+def _parse_single_answer(key: str, ans: Any, *, required: bool = True) -> DecisionAnswer | None:
     ans_type = _get_field(ans, "type")
     if ans_type not in ("noul", "choice", "score"):
+        if required:
+            msg = f"Unsupported decision answer type for check {key!r}: {ans_type!r}"
+            raise ValueError(msg)
         return None
     confidence = _to_finite_float(_get_field(ans, "confidence", 0.0), field_name="confidence", maximum=1.0)
     if ans_type == "noul":
@@ -216,13 +236,18 @@ def _parse_single_answer(key: str, ans: Any) -> DecisionAnswer | None:
     )
 
 
-def _parse_answers(raw_answers: Mapping[str, Any] | None) -> dict[str, DecisionAnswer]:
+def _parse_answers(
+    raw_answers: Mapping[str, Any] | None,
+    *,
+    requested_keys: Collection[str] | None = None,
+) -> dict[str, DecisionAnswer]:
     parsed: dict[str, DecisionAnswer] = {}
     if not raw_answers:
         return parsed
     try:
         for key, ans in raw_answers.items():
-            item = _parse_single_answer(key, ans)
+            is_required = requested_keys is None or key in requested_keys
+            item = _parse_single_answer(key, ans, required=is_required)
             if item is not None:
                 parsed[key] = item
     except (TypeError, ValueError, KeyError, ValidationError) as exc:
@@ -248,11 +273,25 @@ class GoogleGenAIDecisionBackend:
         self._client: Any | None = client
         self._owns_client: bool = client is None
 
+    def has_credentials(self) -> bool:
+        """Return True if an injected client or required provider credentials are configured."""
+        if self._client is not None:
+            return True
+        if self._config.provider == "vertex":
+            return bool(self._config.project or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT"))
+        return bool(
+            (self._config.api_key is not None and self._config.api_key.get_secret_value())
+            or os.environ.get("GEMINI_API_KEY")
+            or os.environ.get("GOOGLE_API_KEY")
+        )
+
     def _get_client(self) -> Any:
         if self._client is not None:
             return self._client
 
         api_version = self._config.resolved_api_version
+        # Disable internal SDK retries so AGIA owns the single bounded retry/deadline loop.
+        http_options = HttpOptions(api_version=api_version, retry_options=HttpRetryOptions(attempts=1))
         if self._config.provider == "vertex":
             project = self._config.project or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
             if not project:
@@ -262,7 +301,7 @@ class GoogleGenAIDecisionBackend:
                 enterprise=True,
                 project=project,
                 location=self._config.location,
-                http_options={"api_version": api_version},
+                http_options=http_options,
             )
         else:
             api_key = (
@@ -276,7 +315,7 @@ class GoogleGenAIDecisionBackend:
             self._client = genai.Client(
                 enterprise=False,
                 api_key=api_key,
-                http_options={"api_version": api_version},
+                http_options=http_options,
             )
         return self._client
 
@@ -293,10 +332,18 @@ class GoogleGenAIDecisionBackend:
         effective_timeout = timeout_seconds if timeout_seconds is not None else self._config.timeout_seconds
         max_attempts = self._config.max_retries + 1
         started = time.perf_counter()
+        deadline = time.monotonic() + effective_timeout
 
         last_exc: BaseException | None = None
         last_status: int | None = None
         for attempt in range(max_attempts):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise BackendUnavailableError(
+                    f"Decision backend deadline exceeded (provider={self.provider_name}, status={last_status})",
+                    status_code=last_status or 408,
+                    retryable=True,
+                ) from last_exc
             try:
                 raw_response = await asyncio.wait_for(
                     client.aio.decisions.create(
@@ -304,7 +351,7 @@ class GoogleGenAIDecisionBackend:
                         input=list(input_blocks),
                         questions=wire_questions,
                     ),
-                    timeout=effective_timeout,
+                    timeout=remaining,
                 )
             except Exception as exc:
                 status_code = _extract_status_code(exc)
@@ -315,18 +362,29 @@ class GoogleGenAIDecisionBackend:
                 last_exc = exc
                 last_status = status_code
                 retryable = _is_retryable_exception(exc, status_code)
-                if not retryable or attempt + 1 >= max_attempts:
+                remaining_after = deadline - time.monotonic()
+                if not retryable or attempt + 1 >= max_attempts or remaining_after <= 0.0:
                     raise BackendUnavailableError(
                         f"Decision backend request failed (provider={self.provider_name}, status={status_code})",
                         status_code=status_code,
                         retryable=retryable,
                     ) from exc
 
-                delay = _compute_backoff_seconds(
+                retry_after = _extract_retry_after_seconds(exc)
+                backoff = _compute_backoff_seconds(
                     attempt,
                     self._config.retry_base_delay_seconds,
                     self._config.retry_max_delay_seconds,
                 )
+                delay = max(backoff, retry_after or 0.0)
+                if delay >= remaining_after:
+                    raise BackendUnavailableError(
+                        f"Decision backend retry backoff ({delay:.2f}s) exceeds remaining deadline "
+                        f"({remaining_after:.2f}s; provider={self.provider_name}, status={status_code})",
+                        status_code=status_code,
+                        retryable=True,
+                    ) from exc
+                ensure_stderr_logging(json_output=True)
                 logger.warning(
                     "agia.backend.retry",
                     provider=self.provider_name,
@@ -352,7 +410,7 @@ class GoogleGenAIDecisionBackend:
                         )
 
             latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            answers = _parse_answers(getattr(raw_response, "answers", None))
+            answers = _parse_answers(getattr(raw_response, "answers", None), requested_keys=questions.keys())
             usage = _parse_usage(getattr(raw_response, "usage", None))
             return DecisionResponse(
                 answers=answers,
@@ -372,8 +430,11 @@ class GoogleGenAIDecisionBackend:
         """Close the underlying async SDK client if owned by this backend."""
         if not self._owns_client or self._client is None:
             return
-        aio_client = getattr(self._client, "aio", None)
-        aclose_fn = getattr(aio_client, "aclose", None)
-        if callable(aclose_fn):
-            await aclose_fn()
-        self._client = None
+        client = self._client
+        try:
+            aio_client = getattr(client, "aio", None)
+            aclose_fn = getattr(aio_client, "aclose", None)
+            if callable(aclose_fn):
+                await aclose_fn()
+        finally:
+            self._client = None

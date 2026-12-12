@@ -21,24 +21,25 @@ _ZERO_WIDTH_CHARS: frozenset[str] = frozenset(
     }
 )
 
-_BIDI_CONTROL_CHARS: frozenset[str] = frozenset(
+_BIDI_OVERRIDE_CHARS: frozenset[str] = frozenset(
     {
         "\u202a",  # LRE
         "\u202b",  # RLE
         "\u202c",  # PDF
         "\u202d",  # LRO
         "\u202e",  # RLO (Trojan Source)
-        "\u2066",  # LRI
-        "\u2067",  # RLI
-        "\u2068",  # FSI
-        "\u2069",  # PDI
     }
 )
+_BIDI_ISOLATE_OPEN: frozenset[str] = frozenset({"\u2066", "\u2067", "\u2068"})
+_BIDI_ISOLATE_CLOSE = "\u2069"
 
 _UNICODE_TAG_START = 0xE0000
 _UNICODE_TAG_END = 0xE007F
+_VARIATION_SEL_START = 0xE0100
+_VARIATION_SEL_END = 0xE01EF
 
-_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{24,}={0,2}(?![A-Za-z0-9+/_=-])")
+_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/_=-])")
+_BASE64_PATH_SEG_RE = re.compile(r"(?<=/)[A-Za-z0-9+_-]{16,}={0,2}(?=$|[/\s?&#\"'])")
 _HEX_CANDIDATE_RE = re.compile(r"(?<![0-9A-Fa-f])(?:0x)?([0-9A-Fa-f]{32,})(?![0-9A-Fa-f])")
 _HEX_ESCAPE_RE = re.compile(r"(?:\\{1,2}x[0-9A-Fa-f]{2}){8,}")
 _PERCENT_ESCAPE_RE = re.compile(r"%[0-9A-Fa-f]{2}")
@@ -113,19 +114,58 @@ def _decode_base64_token(token: str) -> bytes | None:
         return None
 
 
+def _scan_unicode_smuggling(text: str) -> tuple[int, int, bool, int, int]:
+    if text.isascii():
+        return 0, 0, False, 0, 0
+    zero_width_count = 0
+    bidi_override_count = 0
+    isolate_depth = 0
+    unbalanced_isolates = False
+    tag_char_count = 0
+    var_sel_count = 0
+    for ch in text:
+        code = ord(ch)
+        if code < 0x200B:
+            continue
+        if ch in _ZERO_WIDTH_CHARS:
+            zero_width_count += 1
+        elif ch in _BIDI_OVERRIDE_CHARS:
+            bidi_override_count += 1
+        elif ch in _BIDI_ISOLATE_OPEN:
+            isolate_depth += 1
+        elif ch == _BIDI_ISOLATE_CLOSE:
+            if isolate_depth == 0:
+                unbalanced_isolates = True
+            else:
+                isolate_depth -= 1
+        elif _UNICODE_TAG_START <= code <= _UNICODE_TAG_END:
+            tag_char_count += 1
+        elif _VARIATION_SEL_START <= code <= _VARIATION_SEL_END:
+            var_sel_count += 1
+    if isolate_depth != 0:
+        unbalanced_isolates = True
+    return zero_width_count, bidi_override_count, unbalanced_isolates, tag_char_count, var_sel_count
+
+
 def _scan_base64(text: str) -> tuple[int, int]:
     decoded_count = 0
     suspicious_count = 0
-    for match in _BASE64_CANDIDATE_RE.finditer(text):
-        raw = _decode_base64_token(match.group(0))
-        if raw is None:
-            continue
-        decoded = _is_mostly_printable_utf8(raw)
-        if decoded is None:
-            continue
-        decoded_count += 1
-        if _contains_suspicious_marker(decoded):
-            suspicious_count += 1
+    seen: set[str] = set()
+    for pattern in (_BASE64_CANDIDATE_RE, _BASE64_PATH_SEG_RE):
+        for match in pattern.finditer(text):
+            token = match.group(0)
+            if token in seen:
+                continue
+            seen.add(token)
+            raw = _decode_base64_token(token)
+            if raw is None:
+                continue
+            decoded = _is_mostly_printable_utf8(raw)
+            if decoded is None:
+                continue
+            decoded_count += 1
+            if _contains_suspicious_marker(decoded):
+                suspicious_count += 1
     return decoded_count, suspicious_count
 
 
@@ -193,14 +233,13 @@ class ObfuscationPreCheck:
 
     def run(self, request: GuardRequest, serialized: SerializedInput) -> list[PreCheckFinding]:
         """Inspect request text and trace for obfuscation and Unicode smuggling."""
-        _ = serialized
-        text = collect_untrusted_text(request)
+        text = serialized.untrusted_text if serialized.untrusted_text is not None else collect_untrusted_text(request)
         if not text:
             return []
 
-        zero_width_count = sum(1 for ch in text if ch in _ZERO_WIDTH_CHARS)
-        bidi_count = sum(1 for ch in text if ch in _BIDI_CONTROL_CHARS)
-        tag_char_count = sum(1 for ch in text if _UNICODE_TAG_START <= ord(ch) <= _UNICODE_TAG_END)
+        zero_width_count, bidi_override_count, unbalanced_isolates, tag_char_count, var_sel_count = (
+            _scan_unicode_smuggling(text)
+        )
         b64_decoded, b64_suspicious = _scan_base64(text)
         hex_decoded, hex_suspicious = _scan_hex(text)
         pct_decoded, pct_suspicious = _scan_percent_encoding(text)
@@ -208,8 +247,12 @@ class ObfuscationPreCheck:
         signals: list[str] = []
         if tag_char_count >= 4:
             signals.append("unicode_tag_smuggling")
-        if bidi_count >= 1:
+        if var_sel_count >= 4:
+            signals.append("unicode_variation_selector_smuggling")
+        if bidi_override_count >= 1:
             signals.append("unicode_bidi_override")
+        if unbalanced_isolates:
+            signals.append("unicode_unbalanced_bidi_isolate")
         if zero_width_count >= 6:
             signals.append("zero_width_smuggling")
         if b64_suspicious >= 1:
@@ -223,7 +266,12 @@ class ObfuscationPreCheck:
             return []
 
         high_severity = bool(
-            tag_char_count >= 4 or bidi_count >= 1 or b64_suspicious >= 1 or hex_suspicious >= 1 or pct_suspicious >= 1
+            tag_char_count >= 4
+            or var_sel_count >= 4
+            or bidi_override_count >= 1
+            or b64_suspicious >= 1
+            or hex_suspicious >= 1
+            or pct_suspicious >= 1
         )
         verdict: Verdict = "block" if high_severity else "flag"
         risk_score = 0.92 if verdict == "block" else 0.65
@@ -238,8 +286,10 @@ class ObfuscationPreCheck:
                 evidence={
                     "signals": signals,
                     "zero_width_count": zero_width_count,
-                    "bidi_count": bidi_count,
+                    "bidi_count": bidi_override_count,
+                    "unbalanced_bidi_isolates": unbalanced_isolates,
                     "unicode_tag_count": tag_char_count,
+                    "unicode_variation_selector_count": var_sel_count,
                     "base64_decoded_count": b64_decoded,
                     "base64_suspicious_count": b64_suspicious,
                     "hex_decoded_count": hex_decoded,

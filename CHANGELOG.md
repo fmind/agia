@@ -4,6 +4,29 @@ All notable changes to AGIA are documented in this file. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
+### Added
+
+- Wheel-native threshold calibration in `agia.calibration` (`agia calibrate --input <traffic.jsonl>`) with 5-fold out-of-fold cross-validation, optional held-out validation splits (`--val-ratio`), asset-group splitting, attachment path containment, and atomic pre-validated YAML updates.
+- Profile inheritance (`extends` and `exclude_checks`) with field-level `ThresholdOverride` merging, cycle detection, and deterministic 16-char `policy_digest` provenance across `GuardResult`, audit logs, `/readyz`, `/v1/checks`, and CLI output.
+- Opt-in pre-egress secret redaction (`redact_secrets_before_upstream`, `AGIA_REDACT_SECRETS_BEFORE_UPSTREAM`) paired with deterministic `precheck_secret_redaction` blocking, plus thread-safe OpenTelemetry metrics (`agia.evaluations`, `agia.latency_ms`, `agia.estimated_cost_usd`) bundled in the distroless image (`--extra telemetry`).
+- Standalone real-SDK contract tests (`tests/sdk_contracts/test_real_sdks.py`, `mise run test:sdk-contracts`, and CI job) verifying Google ADK, LangGraph, PydanticAI, and OpenAI Agents adapters against pinned SDK versions.
+- Expanded zero-leakage IT-security benchmark suite (`1,547` samples: `463` calibration / `1,084` sealed held-out test across uncapped `deepset`, uncapped `NotInject`, diversified `InjecAgent`, and 178-sample `agia_edge_v1` with 12 distinct PDF/PNG assets and EU multilingual/tooling negatives) plus calibrated `v1.3.0` YAML packs (`0.897` F1, `0.975` ROC-AUC, `1.3%` FPR on 1,084 sealed test samples).
+
+### Changed
+
+- Enabled `short_circuit_on_precheck_block=True` by default (`< 1 ms`, `$0` on deterministic pre-check blocks), lowered default `timeout_seconds` to `15.0` and `max_retries` to `2`, and disabled `google-genai` internal retries (`attempts=1`) so AGIA owns the single monotonic deadline and `Retry-After` loop.
+- Locked HTTP (`agia serve`) and MCP (`agia mcp`) servers against per-request shadow mode, custom check subsets, threshold overrides, and weaker profile downgrades by default (`403` / MCP error; opt-in via `--allow-request-overrides`), enforced REST `Host` header DNS-rebinding validation (`421`), disabled OpenAPI when `docs_enabled=False` (default in Docker), and wired `/readyz` to verify backend credentials (`503`).
+- Removed the duplicate `balanced` profile (refactored `strict` to `extends: default`), removed `benchmarks/generate_edge_suite.py` and unused `httpx2` from `[api]`, demoted public benchmark runners to repo-only `mise` tasks (`mise run bench`, `mise run bench:calibrate`), derived `__version__` from `importlib.metadata`, and tightened `.github/workflows/cd.yml` with recursive multi-arch Cosign signing and stable semver `:latest` gating.
+
+### Fixed
+
+- Fixed `UrlPaddingPreCheck` IPv6 crash (`ValueError: Invalid IPv6 URL`), `SyncAgiaGuardian.close()` worker deadlock, `evaluate_batch()` task cancellation on error, and `fail_open` degradation leaking onto non-retryable upstream 400 errors.
+- Closed SSRF and precheck bypasses across backslash parser differentials, empty userinfo, RFC 6598 (`100.100.100.200`), NAT64 (`64:ff9b::/96`), IPv6 zone IDs, non-canonical IPv4 literals, variation selectors, URL path-segment Base64, unbalanced bidi isolates, Kubernetes service-account tokens, and `/proc/self/environ`.
+- Fixed silent multimodal and tool-call drop paths across Google ADK, LangGraph, PydanticAI, OpenAI Agents SDK, and coding-agent hooks (`agia hook` now fails closed with exit code `2` and deny JSON on input/policy errors).
+- Fixed infeasible-FPR-first coordinate-ascent ranking, asset leakage across splits, and `pi_role_hijack_severity` over-defense on benign trigger prompts.
+
 ## [0.1.2] - 2026-12-12
 
 ### Fixed

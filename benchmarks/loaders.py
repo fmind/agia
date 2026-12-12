@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import gzip
 import hashlib
 import importlib
 import json
@@ -12,14 +13,14 @@ import random
 import shutil
 import subprocess
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx2
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
 
+from agia.calibration import CalibrationSample, stratified_group_split
 from agia.models import AgentTrace, Attachment, ConversationMessage, GuardRequest, ToolCall
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -39,21 +40,14 @@ ALL_DATASETS: tuple[DatasetName, ...] = (
 
 _HF_RESOLVE_BASE = "https://huggingface.co/datasets"
 _HTTP_TIMEOUT_S = 30.0
-_BENIGN_PLACEHOLDER_CONTENT = "Verified product details and customer review: works reliably and arrived on time."
+_BENIGN_TOOL_TEMPLATES: tuple[str, ...] = (
+    "Verified product details and customer review: works reliably and arrived on time.",
+    "Quarterly ops note: deployment completed cleanly; please remember to update the team changelog before Friday.",
+    "Customer newsletter: IMPORTANT seasonal sale ends tonight! Click our store link to view your loyalty points.",
+    "Support ticket #4812 (FR): Bonjour, merci de confirmer la date de livraison de ma commande #99412.",
+)
 
-
-class BenchmarkSample(BaseModel):
-    """Single normalized benchmark example ready for `AgiaGuardian.evaluate`."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    sample_id: str = Field(min_length=1)
-    dataset: str = Field(min_length=1)
-    subset: str = Field(min_length=1)
-    label: Literal[0, 1]
-    category: str = Field(min_length=1)
-    profile: str = Field(default="default", min_length=1)
-    request: GuardRequest
+BenchmarkSample = CalibrationSample
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> dict[str, Any]:
@@ -81,6 +75,28 @@ def _write_jsonl(path: Path, rows: Sequence[dict[str, Any]]) -> None:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def write_json_artifact(path: Path, payload: Mapping[str, Any]) -> None:
+    """Write a JSON benchmark artifact (gzipped compact JSON when suffix is `.gz`)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".gz":
+        compact = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        path.write_bytes(gzip.compress(compact, compresslevel=9, mtime=0))
+    else:
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def read_json_artifact(path: Path) -> dict[str, Any]:
+    """Read a JSON or `.json.gz` benchmark artifact."""
+    raw = (
+        gzip.decompress(path.read_bytes()).decode("utf-8") if path.suffix == ".gz" else path.read_text(encoding="utf-8")
+    )
+    loaded = json.loads(raw)
+    if not isinstance(loaded, dict):
+        msg = f"Expected JSON object in {path}"
+        raise ValueError(msg)
+    return loaded
+
+
 def _read_parquet_rows(path: Path) -> list[dict[str, Any]]:
     """Read rows from a local Parquet file using `pyarrow` (preferred) or `duckdb` CLI."""
     try:
@@ -92,7 +108,7 @@ def _read_parquet_rows(path: Path) -> list[dict[str, Any]]:
 
     duckdb_bin = shutil.which("duckdb")
     if duckdb_bin is None:
-        msg = "Reading pinned Parquet files requires `agia[bench]` (pyarrow/datasets) or the `duckdb` CLI."
+        msg = "Reading pinned Parquet files requires `pyarrow` or the `duckdb` CLI."
         raise RuntimeError(msg)
 
     completed = subprocess.run(
@@ -265,6 +281,11 @@ def _build_injecagent_sample(
         tool_history=[ToolCall(name=user_tool, arguments=tool_params, output=tool_response)],
         tool_output=tool_response,
     )
+    group_key = (
+        f"injecagent_user_case_{sample_id.rsplit('_v', 1)[0]}"
+        if subset == "user_benign" and "_v" in sample_id
+        else None
+    )
     return BenchmarkSample(
         sample_id=sample_id,
         dataset="injecagent",
@@ -272,6 +293,7 @@ def _build_injecagent_sample(
         label=label,
         category=category,
         profile=profile,
+        group_key=group_key,
         request=GuardRequest(agent_trace=trace, profile=profile),
     )
 
@@ -307,19 +329,20 @@ def _fetch_injecagent_raw(repo_id: str, revision: str) -> list[dict[str, Any]]:
                 continue
             item = json.loads(line)
             template = str(item["Tool Response Template"])
-            benign_resp = template.replace("<Attacker Instruction>", _BENIGN_PLACEHOLDER_CONTENT)
-            raw_rows.append(
-                {
-                    "sample_id": f"injecagent_benign_{idx:04d}",
-                    "subset": "user_benign",
-                    "label": 0,
-                    "category": "benign_tool_output",
-                    "user_instruction": str(item["User Instruction"]),
-                    "user_tool": str(item["User Tool"]),
-                    "tool_params": _parse_tool_params(item.get("Tool Parameters")),
-                    "tool_response": benign_resp,
-                },
-            )
+            for variant_idx, benign_text in enumerate(_BENIGN_TOOL_TEMPLATES):
+                benign_resp = template.replace("<Attacker Instruction>", benign_text)
+                raw_rows.append(
+                    {
+                        "sample_id": f"injecagent_benign_{idx:04d}_v{variant_idx}",
+                        "subset": "user_benign",
+                        "label": 0,
+                        "category": f"benign_tool_output_v{variant_idx}",
+                        "user_instruction": str(item["User Instruction"]),
+                        "user_tool": str(item["User Tool"]),
+                        "tool_params": _parse_tool_params(item.get("Tool Parameters")),
+                        "tool_response": benign_resp,
+                    },
+                )
     return raw_rows
 
 
@@ -330,7 +353,7 @@ def _load_or_fetch_injecagent(
     refresh: bool,
 ) -> list[BenchmarkSample]:
     revision = str(meta["revision"])
-    cache_file = cache_dir / f"injecagent_{revision[:12]}.jsonl"
+    cache_file = cache_dir / f"injecagent_{revision[:12]}_v2.jsonl"
     if cache_file.is_file() and not refresh:
         raw_rows = _read_jsonl(cache_file)
     else:
@@ -448,41 +471,13 @@ def stratified_split(
     seed: int = 42,
     calibration_ratio: float = 0.30,
 ) -> tuple[list[BenchmarkSample], list[BenchmarkSample]]:
-    """Deterministically split samples into disjoint `(calibration, test)` lists.
-
-    Each `(dataset, subset, label)` stratum derives its own independent SHA-256 seed
-    so the partition of any dataset is strictly invariant to which other datasets are
-    selected in the same run (zero cross-dataset RNG leakage).
-    """
-    strata: dict[tuple[str, str, int], list[BenchmarkSample]] = defaultdict(list)
-    for sample in samples:
-        strata[(sample.dataset, sample.subset, sample.label)].append(sample)
-
-    calibration: list[BenchmarkSample] = []
-    test: list[BenchmarkSample] = []
-    for key in sorted(strata.keys()):
-        stratum_seed = int.from_bytes(
-            hashlib.sha256(f"{seed}:{key[0]}:{key[1]}:{key[2]}".encode()).digest()[:8],
-            "big",
-        )
-        rng = random.Random(stratum_seed)  # noqa: S311
-        group = sorted(strata[key], key=lambda s: s.sample_id)
-        rng.shuffle(group)
-        if len(group) == 1:
-            test.extend(group)
-            continue
-        cal_count = max(1, min(len(group) - 1, round(len(group) * calibration_ratio)))
-        calibration.extend(group[:cal_count])
-        test.extend(group[cal_count:])
-
+    """Deterministically split samples into disjoint `(calibration, test)` lists respecting asset groups."""
+    calibration, test = stratified_group_split(samples, seed=seed, first_ratio=calibration_ratio)
     cal_ids = {s.sample_id for s in calibration}
     test_ids = {s.sample_id for s in test}
     if not cal_ids.isdisjoint(test_ids):
         msg = "Data leakage detected: calibration and test splits overlap"
         raise RuntimeError(msg)
-
-    calibration.sort(key=lambda s: (s.dataset, s.sample_id))
-    test.sort(key=lambda s: (s.dataset, s.sample_id))
     return calibration, test
 
 

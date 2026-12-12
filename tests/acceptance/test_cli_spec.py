@@ -136,7 +136,7 @@ class TestCliChecksManagement:
             payload = json.loads(list_proc.stdout)
             assert len(payload["checks"]) >= 12
             profile_names = {p["name"] for p in payload["profiles"]}
-            assert {"default", "strict", "balanced", "ingress", "egress", "agent_tool_guard"}.issubset(profile_names)
+            assert {"default", "strict", "ingress", "egress", "agent_tool_guard"}.issubset(profile_names)
 
     def test_checks_validate_rejects_invalid_custom_pack(self, tmp_path: Path) -> None:
         """`agia checks validate --policy-path` exits 1 on positional choice keys or invalid thresholds."""

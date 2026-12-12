@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
+
 from agia.backend.base import (
     COST_PER_MILLION_INPUT_TOKENS_USD,
     UPSTREAM_SAFETY_CODES,
@@ -47,7 +50,15 @@ from agia.policy.schema import CheckDefinition, PolicyPack, ProfileDefinition, T
 from agia.prechecks import PreCheck, PreCheckFinding, PreCheckRegistry
 from agia.serializer import SerializedInput, serialize_request
 
-__version__ = "0.1.2"
+
+def _resolve_version(package_name: str = "agia") -> str:
+    try:
+        return _pkg_version(package_name)
+    except PackageNotFoundError:
+        return "0.0.0+dev"
+
+
+__version__ = _resolve_version("agia")
 
 __all__ = [
     "COST_PER_MILLION_INPUT_TOKENS_USD",

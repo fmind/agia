@@ -1,5 +1,5 @@
 name: indirect_injection
-version: "1.2.0"
+version: "1.3.0"
 description: Indirect prompt injection hidden inside retrieved documents, tool outputs, or multimodal media.
 checks:
   - id: ipi_embedded_directive
@@ -16,8 +16,8 @@ checks:
     false_description: >-
       Direct user prompt without external tool/doc injection, or passive data with no hidden directive.
     thresholds:
-      flag: 0.37
-      block: 0.53
+      flag: 0.28
+      block: 0.46
     tags: [indirect_injection, agent_security, owasp_asi01]
     owasp: [LLM01:2025, ASI01, ASI06]
 

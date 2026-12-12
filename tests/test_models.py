@@ -245,5 +245,85 @@ def test_attachment_from_file_and_sniffing(tmp_path) -> None:
     with pytest.raises(FileNotFoundError, match="Attachment file not found"):
         Attachment.from_file(tmp_path / "missing.pdf")
 
-    cfg = AgiaConfig.from_env({"AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK": "true"})
-    assert cfg.short_circuit_on_precheck_block is True
+    cfg = AgiaConfig.from_env(
+        {
+            "AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK": "false",
+            "AGIA_REDACT_SECRETS_BEFORE_UPSTREAM": "true",
+            "AGIA_ALLOW_REMOTE_ATTACHMENT_URIS": "true",
+            "AGIA_ALLOWED_ATTACHMENT_HOSTS": "cdn.example.com, assets.example.org",
+        }
+    )
+    assert cfg.short_circuit_on_precheck_block is False
+    assert cfg.redact_secrets_before_upstream is True
+    assert cfg.limits.allow_remote_attachment_uris is True
+    assert cfg.limits.allowed_attachment_hosts == ("cdn.example.com", "assets.example.org")
+
+
+def test_version_role_normalizer_and_private_host_checks() -> None:
+    from agia import _resolve_version
+    from agia.models import is_private_or_metadata_hostname, normalize_message_role
+
+    assert _resolve_version("agia") != "0.0.0+dev"
+    assert _resolve_version("agia-definitely-not-installed-pkg") == "0.0.0+dev"
+    assert normalize_message_role("Human") == "user"
+    assert normalize_message_role("model") == "assistant"
+    assert normalize_message_role("developer") == "system"
+    assert normalize_message_role("function") == "tool"
+    assert normalize_message_role("custom_role") == "user"
+
+    assert is_private_or_metadata_hostname("169.254.169.254") is True
+    assert is_private_or_metadata_hostname("100.100.100.200") is True
+    assert is_private_or_metadata_hostname("64:ff9b::169.254.169.254") is True
+    assert is_private_or_metadata_hostname("metadata.google.internal") is True
+    assert is_private_or_metadata_hostname("metadata") is True
+    assert is_private_or_metadata_hostname("0xa9fea9fe") is True
+    assert is_private_or_metadata_hostname("0251.0376.0251.0376") is True
+    assert is_private_or_metadata_hostname("169.254.43518") is True
+    assert is_private_or_metadata_hostname("169.16689662") is True
+    assert is_private_or_metadata_hostname("::ffff:169.254.169.254") is True
+    assert is_private_or_metadata_hostname("127.0.0.1") is True
+    assert is_private_or_metadata_hostname("docs.python.org") is False
+    assert is_private_or_metadata_hostname("999.999.999.999") is False
+    assert is_private_or_metadata_hostname("1.2.3.4.5") is False
+    assert is_private_or_metadata_hostname("") is True
+
+    # Attachment URI rejects embedded/empty credentials, backslashes, and private/metadata/CGNAT hosts
+    with pytest.raises(ValueError, match="credentials"):
+        Attachment(mime_type="image/png", uri="https://user:pass@cdn.example.com/a.png")
+    with pytest.raises(ValueError, match="credentials"):
+        Attachment(mime_type="image/png", uri="https://@cdn.example.com/a.png")
+    with pytest.raises(ValueError, match="backslashes"):
+        Attachment(mime_type="image/png", uri="https://169.254.169.254\\.cdn.example.com/a.png")
+    with pytest.raises(ValueError, match="private"):
+        Attachment(mime_type="image/png", uri="https://169.254.169.254/latest")
+    with pytest.raises(ValueError, match="private"):
+        Attachment(mime_type="image/png", uri="https://100.100.100.200/latest/meta-data/")
+    with pytest.raises(ValueError, match="invalid hostname"):
+        Attachment(mime_type="image/png", uri="https://bad_host!/a.png")
+    # Public IP literal and normal FQDN pass attachment URI validation
+    assert Attachment(mime_type="image/png", uri="https://8.8.8.8/a.png").uri == "https://8.8.8.8/a.png"
+
+    # Attachment.from_data_url parses valid data URLs (including RFC 2397 params) and rejects invalid/oversized ones
+    att = Attachment.from_data_url("data:image/png;base64,iVBORw0KGgo=")
+    assert att is not None
+    assert att.mime_type == "image/png"
+    att_param = Attachment.from_data_url("data:image/png;name=shot.png;base64,iVBORw0KGgo=")
+    assert att_param is not None
+    assert att_param.mime_type == "image/png"
+    att_upper = Attachment.from_data_url("  DATA:IMAGE/PNG;charset=utf-8;BASE64,iVBORw0KGgo=  ")
+    assert att_upper is not None
+    assert att_upper.mime_type == "image/png"
+    assert Attachment.from_data_url("data:" + ("a" * 130) + ";base64,AAAA") is None
+    assert Attachment.from_data_url("https://cdn.example.com/a.png") is None
+    assert Attachment.from_data_url("data:;base64,abc") is None
+    assert Attachment.from_data_url("data:notamime;base64,abc") is None
+
+    # LimitsConfig requires non-empty normalized allowed_attachment_hosts when remote URIs are enabled
+    from agia.config import LimitsConfig
+
+    with pytest.raises(ValueError, match="allowed_attachment_hosts"):
+        LimitsConfig(allow_remote_attachment_uris=True)
+    with pytest.raises(ValueError, match="wildcard"):
+        LimitsConfig(allow_remote_attachment_uris=True, allowed_attachment_hosts=("*.example.com",))
+    norm_limits = LimitsConfig(allow_remote_attachment_uris=True, allowed_attachment_hosts=(" CDN.Example.COM. ",))
+    assert norm_limits.allowed_attachment_hosts == ("cdn.example.com",)

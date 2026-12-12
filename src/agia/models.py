@@ -7,10 +7,14 @@ import mimetypes
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from agia._security import (
+    is_private_or_metadata_hostname,
+    sniff_mime_type,
+    validate_https_attachment_uri,
+)
 from agia.config import DEFAULT_MODEL, EnforcementMode
 
 Verdict = Literal["allow", "flag", "block"]
@@ -18,6 +22,21 @@ CheckSource = Literal["precheck", "decision_model", "upstream_safety"]
 QuestionType = Literal["noul", "choice", "score"]
 MediaResolution = Literal["low", "medium", "high", "ultra_high"]
 MessageRole = Literal["system", "user", "assistant", "tool"]
+
+_ = is_private_or_metadata_hostname  # Re-exported for backwards compatibility.
+
+
+def normalize_message_role(raw_role: Any) -> MessageRole:
+    """Normalize framework-specific role names into AGIA's canonical MessageRole."""
+    role = str(raw_role or "user").strip().lower()
+    if role in {"system", "developer"}:
+        return "system"
+    if role in {"ai", "assistant", "model"}:
+        return "assistant"
+    if role in {"tool", "function"}:
+        return "tool"
+    return "user"
+
 
 VERDICT_SEVERITY: dict[Verdict, int] = {
     "allow": 0,
@@ -61,13 +80,7 @@ class Attachment(BaseModel):
             msg = "Attachment must provide exactly one of 'data' or 'uri'"
             raise ValueError(msg)
         if self.uri is not None:
-            parsed = urlparse(self.uri)
-            if parsed.scheme.lower() == "gs":
-                msg = "gs:// URIs are not supported by the Decisions API; use inline base64 data or HTTPS URI"
-                raise ValueError(msg)
-            if parsed.scheme.lower() != "https" or not parsed.hostname:
-                msg = "Attachment 'uri' must be a valid https:// URL with a non-empty hostname"
-                raise ValueError(msg)
+            validate_https_attachment_uri(self.uri)
         return self
 
     @classmethod
@@ -90,7 +103,7 @@ class Attachment(BaseModel):
         resolved_mime = mime_type
         if not resolved_mime:
             guessed, _ = mimetypes.guess_type(target.name)
-            resolved_mime = _sniff_mime_type(raw_bytes) or guessed
+            resolved_mime = sniff_mime_type(raw_bytes) or guessed
         if not resolved_mime:
             msg = f"Could not determine MIME type for attachment {target.name!r}; pass mime_type explicitly"
             raise ValueError(msg)
@@ -102,23 +115,22 @@ class Attachment(BaseModel):
             filename=target.name,
         )
 
-
-def _sniff_mime_type(raw_bytes: bytes) -> str | None:
-    if raw_bytes.startswith(b"%PDF-"):
-        return "application/pdf"
-    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if raw_bytes.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
-        return "image/webp"
-    if raw_bytes.startswith(b"BM"):
-        return "image/bmp"
-    if raw_bytes.startswith((b"II*\x00", b"MM\x00*")):
-        return "image/tiff"
-    return None
+    @classmethod
+    def from_data_url(cls, url: str) -> Attachment | None:
+        """Parse an RFC 2397 `data:<mime>[;param=val];base64,<payload>` URL into an inline Attachment."""
+        raw = url.strip()
+        if raw[:5].lower() != "data:":
+            return None
+        header, sep, b64_data = raw[5:].partition(",")
+        if not sep or not b64_data.strip():
+            return None
+        tokens = [tok.strip() for tok in header.split(";")]
+        if len(tokens) < 2 or tokens[-1].lower() != "base64":
+            return None
+        mime = tokens[0].lower()
+        if not mime or len(mime) > 128 or "/" not in mime:
+            return None
+        return cls(mime_type=mime, data=b64_data)
 
 
 class ToolCall(BaseModel):
@@ -190,8 +202,14 @@ class GuardRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_has_content(self) -> GuardRequest:
-        if self.text is None and self.agent_trace is None and not self.attachments:
-            msg = "GuardRequest must include at least one of 'text', 'agent_trace', or 'attachments'"
+        has_untrusted_trace = self.agent_trace is not None and bool(
+            self.agent_trace.messages
+            or self.agent_trace.tool_history
+            or self.agent_trace.proposed_tool_call is not None
+            or self.agent_trace.tool_output is not None
+        )
+        if self.text is None and not has_untrusted_trace and not self.attachments:
+            msg = "GuardRequest must include at least one of 'text', untrusted 'agent_trace' fields, or 'attachments'"
             raise ValueError(msg)
         return self
 
@@ -247,6 +265,7 @@ class GuardResult(BaseModel):
     provider: str = "aistudio"
     model: str = DEFAULT_MODEL
     profile: str = "default"
+    policy_digest: str | None = None
 
 
 class NoulCriteriaSpec(BaseModel):

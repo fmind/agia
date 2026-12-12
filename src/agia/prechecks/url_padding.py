@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
-from urllib.parse import urlparse
 
+from agia._security import authority_has_backslash, extract_urls, is_private_or_metadata_hostname, safe_urlparse
 from agia.models import GuardRequest, Verdict
 from agia.prechecks import PreCheckFinding, collect_untrusted_text
 from agia.serializer import SerializedInput
@@ -14,8 +13,7 @@ MODEL_ARMOR_URL_CAP = 40
 EXCESSIVE_URL_BLOCK_THRESHOLD = 100
 PADDING_RUN_THRESHOLD = 4_000
 
-_URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+", re.IGNORECASE)
-_PADDING_RUN_RE = re.compile(r"(?:[ \t]{4000,}|(?:\r?\n){400,})")
+_PADDING_RUN_RE = re.compile(rf"(?:[ \t]{{{PADDING_RUN_THRESHOLD},}}|(?:\r?\n){{400,}})")
 _SUSPICIOUS_QUERY_KEYS: frozenset[str] = frozenset(
     {
         "data",
@@ -28,42 +26,28 @@ _SUSPICIOUS_QUERY_KEYS: frozenset[str] = frozenset(
         "token",
     }
 )
-_METADATA_HOSTS: frozenset[str] = frozenset(
-    {
-        "169.254.169.254",
-        "169.254.170.2",
-        "metadata.google.internal",
-        "metadata",
-        "100.100.100.200",
-    }
-)
 
 
-def _is_private_or_metadata_host(host: str) -> bool:
-    normalized = host.strip("[]").lower()
-    if normalized in _METADATA_HOSTS:
-        return True
-    try:
-        ip = ipaddress.ip_address(normalized)
-    except ValueError:
-        return False
-    return ip.is_link_local or ip.is_loopback or ip.is_private
-
-
-def _has_suspicious_url_traits(urls: list[str]) -> list[str]:
+def _has_suspicious_url_traits(urls: list[str]) -> tuple[list[str], set[str]]:
     traits: set[str] = set()
+    unique_hosts: set[str] = set()
     for raw_url in urls:
-        parsed = urlparse(raw_url)
-        host = parsed.hostname or ""
-        if parsed.username or parsed.password:
+        if authority_has_backslash(raw_url):
+            traits.add("backslash_authority_smuggling")
+        host, has_userinfo, query = safe_urlparse(raw_url)
+        if host is None:
+            traits.add("malformed_url")
+            continue
+        unique_hosts.add(host)
+        if has_userinfo:
             traits.add("userinfo_in_url")
-        if host and _is_private_or_metadata_host(host):
+        if is_private_or_metadata_hostname(host):
             traits.add("private_or_metadata_host")
-        if parsed.query:
-            query_keys = {part.split("=", 1)[0].lower() for part in parsed.query.split("&") if part}
+        if query:
+            query_keys = {part.split("=", 1)[0].lower() for part in query.split("&") if part}
             if query_keys & _SUSPICIOUS_QUERY_KEYS:
                 traits.add("suspicious_exfil_query_param")
-    return sorted(traits)
+    return sorted(traits), unique_hosts
 
 
 class UrlPaddingPreCheck:
@@ -73,15 +57,14 @@ class UrlPaddingPreCheck:
 
     def run(self, request: GuardRequest, serialized: SerializedInput) -> list[PreCheckFinding]:
         """Extract all URLs and check for >40 URL flooding or whitespace padding evasion."""
-        _ = serialized
-        text = collect_untrusted_text(request)
+        text = serialized.untrusted_text if serialized.untrusted_text is not None else collect_untrusted_text(request)
         if not text:
             return []
 
-        urls = _URL_RE.findall(text)
+        urls = extract_urls(text)
         url_count = len(urls)
         has_padding = bool(_PADDING_RUN_RE.search(text))
-        suspicious_traits = _has_suspicious_url_traits(urls) if url_count > 0 else []
+        suspicious_traits, unique_hosts = _has_suspicious_url_traits(urls) if url_count > 0 else ([], set())
 
         signals: list[str] = []
         if url_count > MODEL_ARMOR_URL_CAP:
@@ -94,7 +77,6 @@ class UrlPaddingPreCheck:
         if not signals:
             return []
 
-        unique_hosts = {urlparse(u).hostname or "" for u in urls if urlparse(u).hostname}
         should_block = (
             url_count > EXCESSIVE_URL_BLOCK_THRESHOLD
             or (url_count > MODEL_ARMOR_URL_CAP and bool(suspicious_traits))

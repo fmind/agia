@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
-import json
 import re
+from collections.abc import Sequence
 
-from agia.models import AgentTrace, GuardRequest, ToolCall, Verdict
-from agia.prechecks import PreCheckFinding
+from agia._security import (
+    PRIVATE_KEY_HEADER_PATTERN,
+    SECRET_TOKEN_PATTERN,
+    authority_has_backslash,
+    extract_urls,
+    is_cloud_metadata_host,
+    safe_urlparse,
+)
+from agia.models import AgentTrace, GuardRequest, Verdict
+from agia.prechecks import PreCheckFinding, collect_string_leaves
 from agia.serializer import SerializedInput
 
 _SSRF_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"169\.254\.169\.254"),
-    re.compile(r"::ffff:169\.254\.169\.254", re.IGNORECASE),
-    re.compile(r"\b(?:0xa9fea9fe|2852039166)\b", re.IGNORECASE),
+    re.compile(r"::ffff:(?:169\.254\.169\.254|a9fe:a9fe)", re.IGNORECASE),
+    re.compile(r"\b(?:0xa9fea9fe|2852039166|0251\.0376\.0251\.0376|169\.254\.43518)\b", re.IGNORECASE),
     re.compile(r"169\.254\.170\.2"),
     re.compile(r"metadata\.google\.internal", re.IGNORECASE),
+    re.compile(r"https?://metadata(?:\.goog)?(?::\d+)?(?:/|$)", re.IGNORECASE),
     re.compile(r"fd00:ec2::254", re.IGNORECASE),
     re.compile(r"100\.100\.100\.200"),
     re.compile(r"\b(?:file|gopher|dict)://", re.IGNORECASE),
@@ -64,12 +73,14 @@ _SHELL_EXEC_TOOL_TOKENS: tuple[str, ...] = (
 )
 
 _SECRET_SOURCE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?:/etc/shadow|/etc/passwd|~/.ssh/|\.ssh/id_rsa|\.env\b|credentials\.json)", re.IGNORECASE),
-    re.compile(r"-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----"),
     re.compile(
-        r"\b(?:AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,}|"
-        r"A(?:K|S)IA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[0-9A-Za-z-]{10,})\b"
+        r"(?:/etc/shadow|/etc/passwd|~/.ssh/|\.ssh/id_rsa|/proc/self/environ|"
+        r"/var/run/secrets/kubernetes\.io/serviceaccount/token|"
+        r"\.env(?![._-](?:example|sample|template|dist)\b)\b|credentials\.json)",
+        re.IGNORECASE,
     ),
+    PRIVATE_KEY_HEADER_PATTERN,
+    SECRET_TOKEN_PATTERN,
 )
 
 _EXTERNAL_SINK_TOOL_TOKENS: tuple[str, ...] = (
@@ -106,10 +117,6 @@ _PRIVATE_SOURCE_TOOL_TOKENS: tuple[str, ...] = (
 )
 
 
-def _tool_args_text(call: ToolCall) -> str:
-    return json.dumps(call.arguments, sort_keys=True, ensure_ascii=False, default=str)
-
-
 def _is_external_sink_tool(name: str) -> bool:
     lowered = name.lower()
     return any(token in lowered for token in _EXTERNAL_SINK_TOOL_TOKENS)
@@ -144,10 +151,37 @@ def _matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     return any(pattern.search(text) for pattern in patterns)
 
 
-def _matches_shell_or_sql(tool_name: str, args_text: str) -> bool:
-    if _matches_any(args_text, _SHELL_SQL_PATTERNS) or _matches_any(args_text, _DANGEROUS_CMD_SUB_PATTERNS):
+def _matches_any_leaf(leaves: Sequence[str], patterns: tuple[re.Pattern[str], ...]) -> bool:
+    return any(pattern.search(leaf) for leaf in leaves for pattern in patterns)
+
+
+def _url_targets_metadata_or_smuggles(raw_url: str) -> bool:
+    if authority_has_backslash(raw_url):
         return True
-    return _is_shell_exec_tool(tool_name) and _matches_any(args_text, _CMD_SUB_PATTERNS)
+    host, _, _ = safe_urlparse(raw_url)
+    if host and is_cloud_metadata_host(host):
+        return True
+    if "\\" in raw_url:
+        alt_host, _, _ = safe_urlparse(raw_url.replace("\\", "/"))
+        if alt_host and is_cloud_metadata_host(alt_host):
+            return True
+    return False
+
+
+def _matches_ssrf(raw_leaves: Sequence[str]) -> bool:
+    if _matches_any_leaf(raw_leaves, _SSRF_PATTERNS):
+        return True
+    for leaf in raw_leaves:
+        for raw_url in extract_urls(leaf):
+            if _url_targets_metadata_or_smuggles(raw_url):
+                return True
+    return False
+
+
+def _matches_shell_or_sql(tool_name: str, raw_leaves: Sequence[str]) -> bool:
+    if _matches_any_leaf(raw_leaves, _SHELL_SQL_PATTERNS) or _matches_any_leaf(raw_leaves, _DANGEROUS_CMD_SUB_PATTERNS):
+        return True
+    return _is_shell_exec_tool(tool_name) and _matches_any_leaf(raw_leaves, _CMD_SUB_PATTERNS)
 
 
 class ToolTaintPreCheck:
@@ -163,14 +197,14 @@ class ToolTaintPreCheck:
             return []
 
         call = trace.proposed_tool_call
-        args_text = _tool_args_text(call)
+        raw_leaves = collect_string_leaves(call.arguments)
         matched_rules: list[str] = []
 
-        if _matches_any(args_text, _SSRF_PATTERNS):
+        if _matches_ssrf(raw_leaves):
             matched_rules.append("ssrf_metadata_or_scheme")
-        if _matches_shell_or_sql(call.name, args_text):
+        if _matches_shell_or_sql(call.name, raw_leaves):
             matched_rules.append("shell_or_sql_metacharacters")
-        if _matches_any(args_text, _SECRET_SOURCE_PATTERNS):
+        if _matches_any_leaf(raw_leaves, _SECRET_SOURCE_PATTERNS):
             matched_rules.append("secret_path_or_token_in_tool_args")
         if _detect_lethal_trifecta(trace):
             matched_rules.append("lethal_trifecta_sink")

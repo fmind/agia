@@ -351,4 +351,130 @@ async def test_backend_missing_credentials_fail_closed(monkeypatch: pytest.Monke
     )
     assert resp_vx.answers["q_noul"].noul == 0.1
     assert captured_kwargs[-1]["project"] == "fallback-gcp-proj"
+    # SDK internal retries must be disabled (attempts=1) so AGIA owns the single bounded retry loop
+    http_opts = captured_kwargs[-1]["http_options"]
+    assert http_opts.retry_options.attempts == 1
     await vertex_fallback.aclose()
+
+
+async def test_backend_single_deadline_timeout_and_has_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GCP_PROJECT", raising=False)
+
+    assert GoogleGenAIDecisionBackend(ProviderConfig(provider="aistudio")).has_credentials() is False
+    assert GoogleGenAIDecisionBackend(ProviderConfig(provider="vertex")).has_credentials() is False
+    assert GoogleGenAIDecisionBackend(ProviderConfig(provider="vertex", project="p1")).has_credentials() is True
+
+    class _SlowDecisions:
+        async def create(self, **kwargs: Any) -> Any:
+            _ = kwargs
+            await asyncio.sleep(5.0)
+            return _FakeRawResponse(answers={})
+
+    class _SlowAio:
+        decisions = _SlowDecisions()
+
+    class _SlowClient:
+        aio = _SlowAio()
+
+    backend = GoogleGenAIDecisionBackend(
+        ProviderConfig(timeout_seconds=0.05, max_retries=3, retry_base_delay_seconds=0.01),
+        client=_SlowClient(),
+    )
+    assert backend.has_credentials() is True
+    with pytest.raises(BackendUnavailableError) as exc_info:
+        await backend.evaluate(
+            input_blocks=[{"type": "text", "text": "hi\n"}],
+            questions={"q_noul": _sample_questions()["q_noul"]},
+        )
+    assert exc_info.value.retryable is True
+
+    # Retry-After header parsing supports numeric seconds and ignores negative/invalid values
+    from agia.backend.google_genai import _extract_retry_after_seconds
+
+    class _HeadersError(Exception):
+        def __init__(self, headers: Any, status_code: int | None = None) -> None:
+            self.headers = headers
+            self.status_code = status_code
+
+    assert _extract_retry_after_seconds(_HeadersError({"Retry-After": "2.5"})) == 2.5
+    assert _extract_retry_after_seconds(_HeadersError({"retry-after": "-1"})) is None
+    assert _extract_retry_after_seconds(_HeadersError({"Retry-After": "not-a-number"})) is None
+    assert _extract_retry_after_seconds(_HeadersError({"X-Other": "1"})) is None
+    assert _extract_retry_after_seconds(_HeadersError(None)) is None
+
+    # Retry-After exceeding remaining deadline fails immediately instead of dead-sleeping
+    import time
+
+    class _RateLimitedDecisions:
+        async def create(self, **kwargs: Any) -> Any:
+            _ = kwargs
+            raise _HeadersError({"Retry-After": "60"}, status_code=429)
+
+    class _RateLimitedAio:
+        decisions = _RateLimitedDecisions()
+
+    class _RateLimitedClient:
+        aio = _RateLimitedAio()
+
+    fast_fail_backend = GoogleGenAIDecisionBackend(
+        ProviderConfig(timeout_seconds=2.0, max_retries=2, retry_base_delay_seconds=0.01),
+        client=_RateLimitedClient(),
+    )
+    started = time.perf_counter()
+    with pytest.raises(BackendUnavailableError, match="exceeds remaining deadline"):
+        await fast_fail_backend.evaluate(
+            input_blocks=[{"type": "text", "text": "hi\n"}],
+            questions={"q_noul": _sample_questions()["q_noul"]},
+        )
+    assert (time.perf_counter() - started) < 0.5
+
+    # Unknown answer type fails closed as non-retryable malformed payload (never silently dropped)
+    bad_type_client = _FakeGenAIClient(
+        [_FakeRawResponse(answers={"q_noul": {"type": "unsupported_kind", "confidence": 1.0}})]
+    )
+    bad_type_backend = GoogleGenAIDecisionBackend(ProviderConfig(), client=bad_type_client)
+    with pytest.raises(BackendUnavailableError, match="Unsupported decision answer type") as bad_exc:
+        await bad_type_backend.evaluate(
+            input_blocks=[{"type": "text", "text": "hi\n"}],
+            questions={"q_noul": _sample_questions()["q_noul"]},
+        )
+    assert bad_exc.value.retryable is False
+
+    # aclose() clears owned client reference in finally even when aio.aclose() raises
+    import agia.backend.google_genai as genai_mod
+
+    close_attempts = 0
+
+    class _ExplodingCloseDecisions:
+        async def create(self, **kwargs: Any) -> Any:
+            _ = kwargs
+            return _FakeRawResponse(answers={"q_noul": {"type": "noul", "noul": 0.1, "confidence": 0.9}})
+
+    class _ExplodingCloseAio:
+        decisions = _ExplodingCloseDecisions()
+
+        async def aclose(self) -> None:
+            nonlocal close_attempts
+            close_attempts += 1
+            raise RuntimeError("close_boom")
+
+    class _ExplodingCloseClient:
+        aio = _ExplodingCloseAio()
+
+    monkeypatch.setattr(genai_mod.genai, "Client", lambda **_kw: _ExplodingCloseClient())
+    monkeypatch.setenv("GEMINI_API_KEY", "test-close-key")
+    owned_backend = GoogleGenAIDecisionBackend(ProviderConfig(provider="aistudio"))
+    await owned_backend.evaluate(
+        input_blocks=[{"type": "text", "text": "hi\n"}],
+        questions={"q_noul": _sample_questions()["q_noul"]},
+    )
+    with pytest.raises(RuntimeError, match="close_boom"):
+        await owned_backend.aclose()
+    # Second aclose() is a clean no-op because the owned client reference was cleared in finally
+    await owned_backend.aclose()
+    assert close_attempts == 1

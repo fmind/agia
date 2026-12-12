@@ -15,7 +15,7 @@ resolution-markers = [
 
 [[package]]
 name = "agia"
-version = "0.1.2"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "google-genai" },
@@ -28,7 +28,6 @@ dependencies = [
 all = [
     { name = "fastapi", extra = ["opentelemetry"] },
     { name = "granian", extra = ["uvloop"] },
-    { name = "httpx2" },
     { name = "mcp" },
     { name = "opentelemetry-api" },
     { name = "pydantic-settings" },
@@ -37,12 +36,8 @@ all = [
 api = [
     { name = "fastapi" },
     { name = "granian", extra = ["uvloop"] },
-    { name = "httpx2" },
     { name = "pydantic-settings" },
     { name = "starlette" },
-]
-bench = [
-    { name = "httpx2" },
 ]
 mcp = [
     { name = "mcp" },
@@ -79,8 +74,6 @@ requires-dist = [
     { name = "fastapi", extras = ["opentelemetry"], marker = "extra == 'telemetry'", specifier = ">=0.165.0" },
     { name = "google-genai", specifier = ">=3.9.0" },
     { name = "granian", extras = ["uvloop"], marker = "extra == 'api'" },
-    { name = "httpx2", marker = "extra == 'api'", specifier = ">=2.16.2" },
-    { name = "httpx2", marker = "extra == 'bench'", specifier = ">=2.16.2" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3.0" },
     { name = "opentelemetry-api", marker = "extra == 'telemetry'" },
     { name = "pydantic", specifier = ">=2.11" },
@@ -89,7 +82,7 @@ requires-dist = [
     { name = "starlette", marker = "extra == 'api'" },
     { name = "structlog", specifier = ">=25.0" },
 ]
-provides-extras = ["api", "mcp", "telemetry", "bench", "all"]
+provides-extras = ["api", "mcp", "telemetry", "all"]
 
 [package.metadata.requires-dev]
 dev = [

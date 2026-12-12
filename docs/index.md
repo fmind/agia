@@ -35,7 +35,7 @@ agia checks validate
 Expected output:
 
 ```text
-OK: 14 checks and 6 profiles validated.
+OK: 14 checks and 5 profiles validated (digest=b5398b92a7898f89).
 ```
 
 Evaluate untrusted text or tool calls from Python (`AgiaGuardian` for async, `SyncAgiaGuardian` for sync scripts and notebooks):
@@ -50,12 +50,14 @@ with SyncAgiaGuardian(config=AgiaConfig(short_circuit_on_precheck_block=True)) a
 
 ## Benchmarks at a Glance
 
-Evaluated live on 403 sealed held-out IT-security samples (`deepset/prompt-injections`, `NotInject`, `InjecAgent`, `agia_edge_v1`):
+Evaluated live on 1,084 sealed held-out IT-security samples (`deepset/prompt-injections`, `NotInject`, `InjecAgent`, `agia_edge_v1`; `v1.3.0`):
 
 | System                                            | Precision |    Recall |        F1 |      FPR |   ROC-AUC |      P50 / P95 ms |
 | ------------------------------------------------- | --------: | --------: | --------: | -------: | --------: | ----------------: |
-| **AGIA (`gemini-decision-1`, default 12 checks)** | **0.972** | **0.920** | **0.945** | **2.3%** | **0.994** | **239.5 / 370.2** |
-| Google Cloud Model Armor `v4` (`LOW_AND_ABOVE`)   |     1.000 |     0.250 |     0.400 |     0.0% |     0.625 |     280.3 / 479.6 |
+| **AGIA (`gemini-decision-1`, `v1.3.0`, N=1,084)** | **0.979** | **0.827** | **0.897** | **1.3%** | **0.975** | **246.8 / 378.6** |
+| Google Cloud Model Armor `v4` baseline (N=403)\*  |     1.000 |     0.250 |     0.400 |     0.0% |     0.625 |     280.3 / 479.6 |
+
+> \* Model Armor numbers come from the 403-sample head-to-head baseline comparison in [docs/model-armor-comparison.md](model-armor-comparison.md).
 
 ## Explore the Docs
 

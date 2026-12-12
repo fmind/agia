@@ -10,6 +10,7 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
+      AGIA_API_ALLOWED_HOSTS: '${AGIA_API_ALLOWED_HOSTS:-["127.0.0.1","localhost"]}'
       AGIA_PROVIDER: "${AGIA_PROVIDER:-aistudio}"
       AGIA_MODEL: "${AGIA_MODEL:-gemini-decision-1}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"

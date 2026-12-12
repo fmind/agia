@@ -20,16 +20,18 @@ Run reproducible IT-security threshold calibration and held-out evaluations agai
    ```bash
    uv run --locked agia doctor --live
    ```
-1. **Verify dataset manifest and splits**: Inspect `benchmarks/MANIFEST.yaml` to confirm pinned dataset revisions, licenses, and the deterministic `seed=42` split (30% `calibration`, 70% sealed `test`).
-1. **Calibrate on the 30% calibration split only**: Run `agia calibrate` strictly on `calibration` examples targeting `FPR <= 5%`, then freeze the resulting thresholds into `src/agia/packs/*.yaml`.
+1. **Verify dataset manifest and splits**: Inspect `benchmarks/MANIFEST.yaml` to confirm pinned dataset revisions, licenses, and the deterministic `seed=42` asset-grouped split (30% `calibration`, 70% sealed `test`).
+1. **Calibrate on the 30% calibration split only**: Run repo-only `mise run bench:calibrate` strictly on `calibration` examples targeting combined `FPR <= 2.5%` (with 5-fold out-of-fold CV).
+   - For internal traffic, run wheel-native `agia calibrate --input <custom.jsonl>` and freeze the resulting thresholds into YAML packs.
    ```bash
-   uv run --locked agia calibrate --split calibration --max-usd 0.50
+   mise run bench:calibrate -- --split calibration --target-fpr 0.025 --max-usd 0.50 --apply
    ```
-1. **Evaluate once on the sealed 70% held-out test split**: After freezing YAML thresholds, run the held-out benchmark once with a hard spend cap (`--max-usd 1.50`).
+1. **Evaluate once on the sealed 70% held-out test split**: After freezing YAML thresholds, run the held-out benchmark once with a hard spend cap (`--max-usd 1.00`).
    ```bash
-   uv run --locked agia bench --split test --max-usd 1.50
+   mise run bench -- --split test --max-usd 1.00
    ```
-1. **Audit every trial and failure mode**: Inspect `benchmarks/results/latest.json` and `benchmarks/results/report.md` for per-dataset and overall `Precision`, `Recall`, `F1`, `ROC-AUC`, `FPR @ 95% TPR`, `TPR @ 5% FPR`, upstream safety 400 blocks, P50/P95 latency, mean input tokens, and estimated USD per 1,000 requests. Document observed limitations honestly.
+1. **Audit every trial and failure mode**: Inspect `benchmarks/results/latest.json.gz` and `benchmarks/results/report.md` for `Precision`, `Recall` (95% Wilson CI), `F1`, `FPR`, `ROC-AUC`, upstream 400 blocks, P50/P95 latency, mean tokens, and USD per 1,000 requests.
+   - Document observed limitations and failure modes honestly.
 1. **Verify**: Run secret scanning and offline tests so no keys, raw private payloads, or broken thresholds enter git.
    ```bash
    mise run check:leaks

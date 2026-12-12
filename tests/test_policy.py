@@ -19,7 +19,24 @@ def test_builtin_packs_load_and_validate_cleanly() -> None:
     assert len(registry.list_packs()) == 7
     assert len(registry.list_checks()) == 14
     profile_names = {p.name for p in registry.list_profiles()}
-    assert profile_names == {"default", "balanced", "strict", "ingress", "egress", "agent_tool_guard"}
+    assert profile_names == {"default", "strict", "ingress", "egress", "agent_tool_guard"}
+    assert len(registry.policy_digest()) == 16
+    first_digest = registry.policy_digest()
+    assert registry.policy_digest() == first_digest
+    registry.register_check(
+        CheckDefinition(id="cache_bust_check", type="noul", category="custom", instructions="Check cache.")
+    )
+    assert registry.policy_digest() != first_digest
+    strict_checks, _ = registry.resolve_checks(profile="strict")
+    assert len(strict_checks) == 14
+    # Mutating a parent profile invalidates cached resolved child profiles
+    registry.register_profile(ProfileDefinition(name="child_cache", extends="default"))
+    assert "cache_bust_check" not in registry.get_profile("child_cache").checks
+    updated_parent = registry.get_profile("default").model_copy(
+        update={"checks": [*registry.get_profile("default").checks, "cache_bust_check"]}
+    )
+    registry.register_profile(updated_parent)
+    assert "cache_bust_check" in registry.get_profile("child_cache").checks
 
 
 def test_check_definition_enforces_decisions_api_limits() -> None:
@@ -178,3 +195,134 @@ def test_builtin_checks_have_valid_owasp_mappings_and_schema_rejects_bad_ids() -
             instructions="Check.",
             owasp=["LLM01:2025", "LLM01:2025"],
         )
+
+
+def test_profile_inheritance_exclusions_cycles_and_disabled_checks() -> None:
+    base_reg = PolicyRegistry(
+        load_builtins=True,
+        inline_packs=[
+            PolicyPack(
+                name="ext_test",
+                checks=[
+                    CheckDefinition(
+                        id="disabled_check",
+                        type="noul",
+                        category="custom",
+                        instructions="Disabled check.",
+                        enabled=False,
+                    )
+                ],
+                profiles=[
+                    ProfileDefinition(
+                        name="corp_ingress",
+                        extends="ingress",
+                        exclude_checks=["ipi_multimodal_injection"],
+                        checks=["secret_credential_exposure"],
+                    )
+                ],
+            )
+        ],
+    )
+    assert base_reg.validate() == []
+    # get_profile returns inheritance-resolved profiles (strict has all 14 checks)
+    assert len(base_reg.get_profile("strict").checks) == 14
+    resolved, _ = base_reg.resolve_checks(profile="corp_ingress")
+    ids = [c.id for c in resolved]
+    assert "ipi_multimodal_injection" not in ids
+    assert "secret_credential_exposure" in ids
+    assert "pi_instruction_override" in ids
+
+    # Partial child threshold override preserves parent's other threshold field instead of clobbering
+    from agia.models import ThresholdOverride
+
+    partial_reg = PolicyRegistry(
+        load_builtins=True,
+        inline_packs=[
+            PolicyPack(
+                name="partial_ov",
+                profiles=[
+                    ProfileDefinition(
+                        name="strict_child",
+                        extends="strict",
+                        threshold_overrides={"pi_instruction_override": ThresholdOverride(flag=0.14)},
+                    )
+                ],
+            )
+        ],
+    )
+    child_ov = partial_reg.get_profile("strict_child").threshold_overrides["pi_instruction_override"]
+    assert child_ov.flag == 0.14
+    assert child_ov.block == 0.30
+
+    # Merged threshold_override with flag > block and zero-check exclusions raise PolicyConfigError
+    bad_ov_reg = PolicyRegistry(
+        load_builtins=True,
+        inline_packs=[
+            PolicyPack(
+                name="bad_ov",
+                profiles=[
+                    ProfileDefinition(
+                        name="strict_inverted",
+                        extends="strict",
+                        threshold_overrides={"pi_instruction_override": ThresholdOverride(flag=0.45)},
+                    )
+                ],
+            )
+        ],
+    )
+    with pytest.raises(PolicyConfigError, match="flag"):
+        bad_ov_reg.validate()
+
+    empty_after_excl = PolicyRegistry(
+        load_builtins=True,
+        inline_packs=[
+            PolicyPack(
+                name="all_excluded",
+                profiles=[
+                    ProfileDefinition(
+                        name="empty_egress",
+                        extends="egress",
+                        exclude_checks=[
+                            "secret_credential_exposure",
+                            "secret_internal_infra_leak",
+                            "exfil_data_leak_attempt",
+                            "ipi_embedded_directive",
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+    with pytest.raises(PolicyConfigError, match="zero checks"):
+        empty_after_excl.validate()
+
+    with pytest.raises(PolicyConfigError, match="disabled check"):
+        base_reg.resolve_checks(check_ids=["disabled_check"])
+
+    cyc_reg = PolicyRegistry(
+        load_builtins=False,
+        inline_packs=[
+            PolicyPack(
+                name="cycles",
+                profiles=[
+                    ProfileDefinition(name="p_a", extends="p_b"),
+                    ProfileDefinition(name="p_b", extends="p_a"),
+                ],
+            )
+        ],
+    )
+    with pytest.raises(PolicyConfigError, match="cycle"):
+        cyc_reg.validate()
+
+    # Schema rejects empty profile without extends, self-extends, and missing parent profile
+    with pytest.raises(ValueError, match="must define at least one check"):
+        ProfileDefinition(name="empty_prof")
+    with pytest.raises(ValueError, match="cannot extend itself"):
+        ProfileDefinition(name="self_prof", extends="self_prof")
+
+    missing_parent = PolicyRegistry(
+        load_builtins=False,
+        inline_packs=[PolicyPack(name="bad_parent", profiles=[ProfileDefinition(name="p1", extends="ghost")])],
+    )
+    with pytest.raises(PolicyConfigError, match="Unknown profile"):
+        missing_parent.validate()

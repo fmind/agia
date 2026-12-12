@@ -127,7 +127,7 @@ def main() -> int:
             "--all-extras",
             "pytest",
             "-m",
-            "not integration and not e2e",
+            "not integration and not e2e and not sdk_contracts",
             "--cov",
             "--cov-report=xml:.cache/coverage.xml",
         ],

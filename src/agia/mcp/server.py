@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Protocol
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
+from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -13,10 +14,11 @@ from starlette.applications import Starlette
 
 from agia import AgiaGuardian, __version__
 from agia.config import AgiaConfig
+from agia.engine import GuardianLike
 from agia.exceptions import AgiaError
-from agia.models import AgentTrace, ConversationMessage, GuardRequest, GuardResult, ToolCall
+from agia.models import AgentTrace, ConversationMessage, ToolCall
 from agia.observability import ensure_stderr_logging
-from agia.policy.registry import PolicyRegistry
+from agia.policy.registry import enforce_server_policy_lock, resolve_default_tool_profile
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
@@ -26,28 +28,44 @@ _READ_ONLY_ANNOTATIONS = ToolAnnotations(
 )
 
 
-class _GuardianProtocol(Protocol):
-    @property
-    def registry(self) -> PolicyRegistry: ...
+def _sanitize_validation_error(exc: ValidationError) -> str:
+    """Format Pydantic validation errors with loc/type/msg only, never echoing raw input values."""
+    parts = [
+        f"{'.'.join(str(segment) for segment in err.get('loc', ()))}: {err.get('msg', 'invalid')} ({err.get('type', 'value_error')})"
+        for err in exc.errors(include_url=False, include_input=False)
+    ]
+    return "Invalid input: " + "; ".join(parts) if parts else "Invalid input"
 
-    async def evaluate(self, request: GuardRequest) -> GuardResult: ...
 
-    async def evaluate_text(
-        self,
-        text: str,
-        *,
-        profile: str | None = None,
-        checks: list[str] | None = None,
-    ) -> GuardResult: ...
-
-    async def evaluate_tool_call(
-        self,
-        tool_call: ToolCall,
-        *,
-        trace: AgentTrace | None = None,
-        profile: str = "agent_tool_guard",
-        checks: list[str] | None = None,
-    ) -> GuardResult: ...
+def _build_mcp_tool_trace(
+    call: ToolCall,
+    *,
+    tool_output: str | None,
+    user_prompt: str | None,
+    tool_history: list[dict[str, Any]] | None,
+) -> AgentTrace | None:
+    history_calls: list[ToolCall] = []
+    for item in tool_history or []:
+        raw_args = item.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            msg = "tool_history entry 'arguments' must be a JSON object"
+            raise ValueError(msg)
+        history_calls.append(
+            ToolCall(
+                name=str(item.get("name") or "unknown"),
+                arguments=dict(raw_args or {}),
+                output=str(item["output"]) if item.get("output") is not None else None,
+            )
+        )
+    messages = [ConversationMessage(role="user", content=user_prompt)] if user_prompt else []
+    if tool_output is None and not history_calls and not messages:
+        return None
+    return AgentTrace(
+        messages=messages,
+        tool_history=history_calls,
+        proposed_tool_call=call,
+        tool_output=tool_output,
+    )
 
 
 def build_transport_security(
@@ -76,15 +94,26 @@ def build_transport_security(
 
 
 def create_mcp_server(
-    guardian: _GuardianProtocol | None = None,
+    guardian: GuardianLike | None = None,
     *,
     config: AgiaConfig | None = None,
-) -> MCPServer:
+    allow_request_overrides: bool = False,
+) -> MCPServer[dict[str, Any]]:
     """Create a typed MCPServer exposing AGIA guardrail evaluation and inspection tools."""
     ensure_stderr_logging(json_output=True)
-    active_guardian: _GuardianProtocol = (
+    owns_guardian = guardian is None
+    active_guardian: GuardianLike = (
         guardian if guardian is not None else AgiaGuardian(config=config or AgiaConfig.from_env())
     )
+
+    @asynccontextmanager
+    async def _lifespan(_server: MCPServer[dict[str, Any]]) -> AsyncGenerator[dict[str, Any]]:
+        try:
+            yield {}
+        finally:
+            if owns_guardian:
+                await active_guardian.aclose()
+
     server = MCPServer(
         name="agia",
         title="AGIA Security Guardrail",
@@ -95,6 +124,7 @@ def create_mcp_server(
             "and agia_list_checks / agia_list_profiles to inspect active security policies."
         ),
         version=__version__,
+        lifespan=_lifespan,
     )
 
     @server.tool(
@@ -109,12 +139,23 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Evaluate plain text against an AGIA security profile or explicit check list."""
         try:
+            enforce_server_policy_lock(
+                active_guardian.registry,
+                default_profile=active_guardian.config.default_profile,
+                server_enforcement_mode=active_guardian.config.enforcement_mode,
+                allow_request_overrides=allow_request_overrides,
+                profile=profile,
+                checks=checks,
+                is_tool_call=False,
+            )
             result = await active_guardian.evaluate_text(
                 text,
                 profile=profile,
-                checks=checks,
+                checks=checks if allow_request_overrides else None,
             )
-        except AgiaError as exc:
+        except ValidationError as exc:
+            raise ValueError(_sanitize_validation_error(exc)) from None
+        except (AgiaError, ValueError) as exc:
             raise ValueError(str(exc)) from exc
         return result.model_dump(mode="json")
 
@@ -132,41 +173,34 @@ def create_mcp_server(
         tool_output: str | None = None,
         user_prompt: str | None = None,
         tool_history: list[dict[str, Any]] | None = None,
-        profile: str = "agent_tool_guard",
+        profile: str | None = None,
     ) -> dict[str, Any]:
         """Evaluate an agent tool invocation or tool output against AGIA security policies."""
+        effective_profile = profile or resolve_default_tool_profile(active_guardian.config.default_profile)
         try:
+            enforce_server_policy_lock(
+                active_guardian.registry,
+                default_profile=active_guardian.config.default_profile,
+                server_enforcement_mode=active_guardian.config.enforcement_mode,
+                allow_request_overrides=allow_request_overrides,
+                profile=effective_profile,
+                is_tool_call=True,
+            )
             call = ToolCall(name=tool_name, arguments=dict(arguments or {}))
-            history_calls: list[ToolCall] = []
-            for item in tool_history or []:
-                raw_args = item.get("arguments")
-                if raw_args is not None and not isinstance(raw_args, dict):
-                    msg = "tool_history entry 'arguments' must be a JSON object"
-                    raise ValueError(msg)
-                history_calls.append(
-                    ToolCall(
-                        name=str(item.get("name") or "unknown"),
-                        arguments=dict(raw_args or {}),
-                        output=str(item["output"]) if item.get("output") is not None else None,
-                    )
-                )
-            messages = [ConversationMessage(role="user", content=user_prompt)] if user_prompt else []
-            trace = (
-                AgentTrace(
-                    messages=messages,
-                    tool_history=history_calls,
-                    proposed_tool_call=call,
-                    tool_output=tool_output,
-                )
-                if (tool_output is not None or history_calls or messages)
-                else None
+            trace = _build_mcp_tool_trace(
+                call,
+                tool_output=tool_output,
+                user_prompt=user_prompt,
+                tool_history=tool_history,
             )
             result = await active_guardian.evaluate_tool_call(
                 call,
                 trace=trace,
-                profile=profile,
+                profile=effective_profile,
             )
-        except (AgiaError, ValidationError, TypeError, ValueError) as exc:
+        except ValidationError as exc:
+            raise ValueError(_sanitize_validation_error(exc)) from None
+        except (AgiaError, TypeError, ValueError) as exc:
             raise ValueError(str(exc)) from exc
         return result.model_dump(mode="json")
 
@@ -216,7 +250,7 @@ def create_mcp_server(
 
 
 def create_mcp_http_app(
-    server: MCPServer,
+    server: MCPServer[Any],
     *,
     host: str = "127.0.0.1",
     path: str = "/mcp",

@@ -40,6 +40,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agia.calibration import (  # noqa: E402
+    TrialRecord,
+    compute_dataset_metrics,
+    format_opt_metric,
+    percentile,
+)
 from benchmarks.loaders import (  # noqa: E402
     ALL_DATASETS,
     DEFAULT_CACHE_DIR,
@@ -48,18 +54,13 @@ from benchmarks.loaders import (  # noqa: E402
     SplitName,
     load_benchmark_split,
     load_manifest,
-)
-from benchmarks.metrics import (  # noqa: E402
-    TrialRecord,
-    compute_dataset_metrics,
-    format_opt_metric,
-    percentile,
+    read_json_artifact,
+    write_json_artifact,
 )
 
 RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 # Official Google Cloud Model Armor PAYG rate beyond the 2M tokens/month free tier ($0.10 / 1M tokens).
 MODEL_ARMOR_USD_PER_1M_TOKENS = 0.10
-MODEL_ARMOR_FREE_TIER_TOKENS_PER_MONTH = 2_000_000
 MODEL_ARMOR_IMAGE_BASE_TOKENS = 5_000
 MODEL_ARMOR_IMAGE_TOKENS_PER_MB = 1_000
 _PDF_TEXT_OP_RE = re.compile(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj")
@@ -638,7 +639,10 @@ def render_comparison_markdown(payload: dict[str, Any]) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI parser for `benchmarks/compare_model_armor.py`."""
     parser = argparse.ArgumentParser(description="Benchmark Google Cloud Model Armor against AGIA on identical splits.")
-    parser.add_argument("--project", default=os.environ.get("MODEL_ARMOR_PROJECT", "fmind-dev-studio"))
+    parser.add_argument(
+        "--project",
+        default=os.environ.get("MODEL_ARMOR_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT", ""),
+    )
     parser.add_argument("--location", default=os.environ.get("MODEL_ARMOR_LOCATION", "us"))
     parser.add_argument("--template", default=os.environ.get("MODEL_ARMOR_TEMPLATE", "agia-bench-us-low"))
     parser.add_argument(
@@ -650,7 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--datasets", nargs="+", choices=list(ALL_DATASETS), default=list(ALL_DATASETS))
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--agia-results", default=str(RESULTS_DIR / "latest.json"))
+    parser.add_argument("--agia-results", default=str(RESULTS_DIR / "latest.json.gz"))
     parser.add_argument("--output-json", default=None)
     parser.add_argument("--output-md", default=None)
     return parser
@@ -662,7 +666,7 @@ def _load_agia_reference(agia_results_path: str, *, split: SplitName, dry_run: b
     agia_path = Path(agia_results_path)
     if not agia_path.is_file():
         return None
-    loaded_agia = json.loads(agia_path.read_text(encoding="utf-8"))
+    loaded_agia = read_json_artifact(agia_path)
     if loaded_agia.get("split") != split or loaded_agia.get("dry_run"):
         return None
     return {
@@ -760,11 +764,11 @@ async def _run_async(args: argparse.Namespace) -> int:
     }
 
     default_dir = DEFAULT_CACHE_DIR if args.dry_run else RESULTS_DIR
-    json_path = Path(args.output_json) if args.output_json else default_dir / "model_armor_comparison.json"
+    default_name = "model_armor_comparison.json" if args.dry_run else "model_armor_comparison.json.gz"
+    json_path = Path(args.output_json) if args.output_json else default_dir / default_name
     md_path = Path(args.output_md) if args.output_md else default_dir / "model_armor_comparison.md"
-    json_path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_artifact(json_path, payload)
     md_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     md_path.write_text(render_comparison_markdown(payload), encoding="utf-8")
 
     med_ov = stable_summary["tiers"]["MEDIUM_AND_ABOVE"]["overall"]

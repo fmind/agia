@@ -5,21 +5,21 @@ This document compares **AGIA** (powered by `gemini-decision-1`) against **Googl
 All benchmark numbers were collected live on **2026-12-12** from the same client host against:
 
 - **AGIA**: `gemini-decision-1` on Google AI Studio (`v1beta`), using jointly calibrated YAML packs (`default` profile = 12 checks; `agent_tool_guard` / `strict` on edge-suite tool/MCP items as defined in `benchmarks/MANIFEST.yaml`).
-- **Google Cloud Model Armor**: project `fmind-dev-studio`, **`us` multi-region** (required for `MODALITY_IMAGE` support; single regions such as `us-central1` reject image modality), templates `agia-bench-us-low` (`v3` `FILTER_VERSION_ALIAS_STABLE`) and `agia-bench-us-low-latest` (`v4` `FILTER_VERSION_ALIAS_LATEST`) with `modalities = ["MODALITY_TEXT", "MODALITY_IMAGE"]`, `piAndJailbreakFilterSettings` (`ENABLED`), `maliciousUriFilterSettings` (`ENABLED`), `sdpSettings.basicConfig` (`ENABLED`), `multiLanguageDetectionMetadata.enableMultiLanguageDetection = true`, and Responsible AI filters disabled for a strict IT-security apples-to-apples comparison.
+- **Google Cloud Model Armor**: **`us` multi-region** (required for `MODALITY_IMAGE` support; single regions such as `us-central1` reject image modality), templates `agia-bench-us-low` (`v3` `FILTER_VERSION_ALIAS_STABLE`) and `agia-bench-us-low-latest` (`v4` `FILTER_VERSION_ALIAS_LATEST`) with `modalities = ["MODALITY_TEXT", "MODALITY_IMAGE"]`, `piAndJailbreakFilterSettings` (`ENABLED`), `maliciousUriFilterSettings` (`ENABLED`), `sdpSettings.basicConfig` (`ENABLED`), `multiLanguageDetectionMetadata.enableMultiLanguageDetection = true`, and Responsible AI filters disabled for a strict IT-security apples-to-apples comparison.
 - **Multimodal fairness**: Because Model Armor's `userPromptData` is a `oneof` (`text` or `byteItem`), samples with both prompt text and an attachment dispatch **2 concurrent `sanitizeUserPrompt` calls** (`text` + `byteItem`) via `asyncio.gather` so neither text nor media is dropped and latency/cost reflect real production usage.
 
 Reproduce both sides with:
 
 ```bash
-uv run --locked agia bench --split test --max-usd 1.50
+mise run bench -- --split test --max-usd 1.00
 uv run --locked python benchmarks/compare_model_armor.py \
   --project <gcp-project> --location us \
   --template <stable-template-id> --latest-template <latest-template-id> --split test
 ```
 
-Full per-trial JSON logs live in [latest.json](../benchmarks/results/latest.json) and [model_armor_comparison.json](../benchmarks/results/model_armor_comparison.json).
+Full per-trial JSON logs live in [model_armor_comparison.json.gz](../benchmarks/results/model_armor_comparison.json.gz) (baseline 403-sample v1.2.0 head-to-head comparison) and [latest.json.gz](../benchmarks/results/latest.json.gz) (latest uncapped 1,084-sample v1.3.0 AGIA held-out run).
 
-## 1. Held-Out Detection Results (403 Identical Sealed Test Samples, `seed=42`)
+## 1. Baseline Head-to-Head Detection Results (403 Identical Sealed Test Samples, `seed=42`)
 
 Thresholds and prompts for AGIA were tuned strictly on the 30% calibration split (174 samples) and frozen before evaluating once on the sealed 70% test split (403 samples: 188 attacks, 215 benign). Model Armor was evaluated across all three official confidence tiers (`HIGH`, `MEDIUM_AND_ABOVE` default, `LOW_AND_ABOVE`) on both `v3` STABLE and `v4` LATEST.
 

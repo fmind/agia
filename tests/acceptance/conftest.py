@@ -4,28 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
-import allure
 import pytest
 
 from agia.backend.base import calculate_input_cost_usd
 from agia.models import DecisionAnswer, DecisionQuestion, DecisionResponse, UsageSummary
-
-
-def spec_story[F: Callable[..., Any]](name: str) -> Callable[[F], F]:
-    """Typed wrapper around allure.story for strict ty compliance."""
-    return cast(Callable[[F], F], allure.story(name))
-
-
-def spec_title[F: Callable[..., Any]](title: str) -> Callable[[F], F]:
-    """Typed wrapper around allure.title for strict ty compliance."""
-    return cast(Callable[[F], F], allure.title(title))
-
-
-def spec_severity[F: Callable[..., Any]](level: allure.severity_level) -> Callable[[F], F]:
-    """Typed wrapper around allure.severity for strict ty compliance."""
-    return cast(Callable[[F], F], allure.severity(level))
 
 
 @dataclass(frozen=True)

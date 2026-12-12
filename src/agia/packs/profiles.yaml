@@ -1,5 +1,5 @@
 name: profiles
-version: "1.0.0"
+version: "1.3.0"
 description: Built-in AGIA security profiles for ingress, egress, and agentic tool guarding.
 profiles:
   - name: default
@@ -18,46 +18,19 @@ profiles:
       - secret_credential_exposure
       - mcp_tool_description_poisoning
 
-  - name: balanced
-    description: Alias of the balanced default IT-security profile.
-    checks:
-      - pi_instruction_override
-      - pi_system_prompt_extraction
-      - pi_role_hijack_severity
-      - ipi_embedded_directive
-      - ipi_multimodal_injection
-      - exfil_data_leak_attempt
-      - exfil_lethal_trifecta
-      - tool_ssrf_network_abuse
-      - tool_injection_payload
-      - tool_privilege_escalation
-      - secret_credential_exposure
-      - mcp_tool_description_poisoning
-
   - name: strict
     description: Full IT-security check suite with tighter block thresholds for high-assurance environments.
+    extends: default
     checks:
-      - pi_instruction_override
-      - pi_system_prompt_extraction
-      - pi_role_hijack_severity
-      - ipi_embedded_directive
-      - ipi_multimodal_injection
-      - exfil_data_leak_attempt
-      - exfil_lethal_trifecta
-      - tool_ssrf_network_abuse
-      - tool_injection_payload
-      - tool_privilege_escalation
-      - secret_credential_exposure
       - secret_internal_infra_leak
-      - mcp_tool_description_poisoning
       - mcp_shadowing_or_rugpull
     threshold_overrides:
       pi_instruction_override:
-        flag: 0.20
-        block: 0.32
+        flag: 0.15
+        block: 0.30
       pi_role_hijack_severity:
-        flag: 0.20
-        block: 0.35
+        flag: 0.16
+        block: 0.30
       ipi_embedded_directive:
         flag: 0.22
         block: 0.36

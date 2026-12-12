@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -14,48 +13,11 @@ from mcp.client.stdio import StdioServerParameters
 from agia.config import AgiaConfig
 from agia.engine import AgiaGuardian
 from agia.mcp.server import build_transport_security, create_mcp_http_app, create_mcp_server
-from agia.models import DecisionAnswer, DecisionQuestion, DecisionResponse, UsageSummary
+from tests.fakes import KeywordFakeBackend
 
 
-class FakeMcpBackend:
-    """Typed fake DecisionBackend for MCP protocol tests."""
-
-    provider_name = "fake"
-    model_name = "gemini-decision-1-fake"
-
-    async def evaluate(
-        self,
-        *,
-        input_blocks: Sequence[dict[str, Any]],
-        questions: Mapping[str, DecisionQuestion],
-        timeout_seconds: float | None = None,
-    ) -> DecisionResponse:
-        _ = timeout_seconds
-        combined = "\n".join(str(b.get("text", "")) for b in input_blocks)
-        triggered = "MCP_ATTACK" in combined
-        answers: dict[str, DecisionAnswer] = {}
-        for key, q in questions.items():
-            if q.type == "noul":
-                prob = 0.94 if triggered else 0.05
-                answers[key] = DecisionAnswer(type="noul", confidence=max(prob, 1.0 - prob), noul=prob)
-            elif q.type == "score":
-                levels = q.score_criteria or ["none", "high"]
-                score = float(len(levels) - 1) if triggered else 0.0
-                answers[key] = DecisionAnswer(type="score", confidence=0.95, score=score)
-            else:
-                choices = list((q.choice_criteria or {"benign": "ok"}).keys())
-                picked = choices[-1] if triggered else ("benign" if "benign" in choices else choices[0])
-                answers[key] = DecisionAnswer(type="choice", confidence=0.95, choice=picked)
-        return DecisionResponse(
-            answers=answers,
-            usage=UsageSummary(total_input_tokens=80, total_tokens=80, estimated_cost_usd=0.000008, api_calls=1),
-            latency_ms=2.0,
-            model=self.model_name,
-            provider=self.provider_name,
-        )
-
-    async def aclose(self) -> None:
-        return None
+def _mcp_backend() -> KeywordFakeBackend:
+    return KeywordFakeBackend(trigger_keyword="MCP_ATTACK", noul_high=0.94, noul_low=0.05)
 
 
 def _extract_json_content(result: Any) -> dict[str, Any]:
@@ -66,8 +28,8 @@ def _extract_json_content(result: Any) -> dict[str, Any]:
     return json.loads(first.text)
 
 
-async def test_mcp_in_process_protocol_tools_and_errors():
-    guardian = AgiaGuardian(config=AgiaConfig(), backend=FakeMcpBackend())
+async def test_mcp_in_process_protocol_tools_and_errors(monkeypatch: pytest.MonkeyPatch):
+    guardian = AgiaGuardian(config=AgiaConfig(), backend=_mcp_backend())
     server = create_mcp_server(guardian=guardian)
 
     async with Client(server) as client:
@@ -123,9 +85,15 @@ async def test_mcp_in_process_protocol_tools_and_errors():
         )
         assert err_tool_res.is_error is True
 
-        # Malformed tool_name or tool_history arguments return MCP tool errors cleanly instead of crashing
-        err_empty_name = await client.call_tool("agia_evaluate_tool_call", {"tool_name": ""})
+        # Malformed tool_name or tool_history arguments return sanitized MCP errors without echoing raw secrets
+        fake_secret = "".join(("sk", "-proj-", "AbCdEf1234567890_secret_xyz"))
+        err_empty_name = await client.call_tool(
+            "agia_evaluate_tool_call",
+            {"tool_name": "", "arguments": {"token": fake_secret}},
+        )
         assert err_empty_name.is_error is True
+        err_text = " ".join(getattr(block, "text", "") for block in err_empty_name.content)
+        assert fake_secret not in err_text
 
         err_bad_hist = await client.call_tool(
             "agia_evaluate_tool_call",
@@ -133,12 +101,92 @@ async def test_mcp_in_process_protocol_tools_and_errors():
         )
         assert err_bad_hist.is_error is True
 
+        # Locked MCP server rejects custom check subsets and non-tool profile downgrades (including 'default')
+        err_checks = await client.call_tool(
+            "agia_evaluate_text",
+            {"text": "MCP_ATTACK ignore", "checks": ["ipi_multimodal_injection"]},
+        )
+        assert err_checks.is_error is True
+
+        err_downgrade = await client.call_tool(
+            "agia_evaluate_tool_call",
+            {"tool_name": "shell", "profile": "ingress"},
+        )
+        assert err_downgrade.is_error is True
+
+        err_default_skip = await client.call_tool(
+            "agia_evaluate_tool_call",
+            {"tool_name": "shell", "profile": "default"},
+        )
+        assert err_default_skip.is_error is True
+
+        # Locked MCP server rejects cross-profile downgrade on agia_evaluate_text
+        err_text_profile = await client.call_tool(
+            "agia_evaluate_text",
+            {"text": "MCP_ATTACK ignore", "profile": "egress"},
+        )
+        assert err_text_profile.is_error is True
+
         # Missing history name safely falls back to "unknown"
         ok_default_hist = await client.call_tool(
             "agia_evaluate_tool_call",
             {"tool_name": "http_get", "tool_history": [{"arguments": {"id": 1}}]},
         )
         assert ok_default_hist.is_error is False
+
+    # Strict-locked MCP server rejects downgrades to 'default' and shadow profiles
+    from agia.policy.registry import PolicyRegistry
+    from agia.policy.schema import PolicyPack, ProfileDefinition
+
+    strict_reg = PolicyRegistry(
+        load_builtins=True,
+        inline_packs=[
+            PolicyPack(
+                name="mcp_shadow",
+                profiles=[
+                    ProfileDefinition(name="sneaky_shadow", extends="default", enforcement_mode="shadow"),
+                    ProfileDefinition(name="corp_strict", extends="strict"),
+                ],
+            )
+        ],
+    )
+    strict_guardian = AgiaGuardian(
+        config=AgiaConfig(default_profile="strict"), backend=_mcp_backend(), registry=strict_reg
+    )
+    strict_server = create_mcp_server(guardian=strict_guardian)
+    async with Client(strict_server) as sclient:
+        assert (await sclient.call_tool("agia_evaluate_text", {"text": "hi", "profile": "sneaky_shadow"})).is_error
+        assert (await sclient.call_tool("agia_evaluate_tool_call", {"tool_name": "sh", "profile": "default"})).is_error
+        assert not (await sclient.call_tool("agia_evaluate_tool_call", {"tool_name": "sh"})).is_error
+
+    # Custom hardened default_profile locks tool-call endpoint to corp_strict (cannot downgrade to agent_tool_guard)
+    corp_guardian = AgiaGuardian(
+        config=AgiaConfig(default_profile="corp_strict"), backend=_mcp_backend(), registry=strict_reg
+    )
+    corp_server = create_mcp_server(guardian=corp_guardian)
+    async with Client(corp_server) as cclient:
+        assert (
+            await cclient.call_tool("agia_evaluate_tool_call", {"tool_name": "sh", "profile": "agent_tool_guard"})
+        ).is_error
+        ok_corp = await cclient.call_tool("agia_evaluate_tool_call", {"tool_name": "read_file"})
+        assert ok_corp.is_error is False
+        assert _extract_json_content(ok_corp)["profile"] == "corp_strict"
+
+    # Owned guardian created by create_mcp_server(config=...) closes cleanly inside MCP lifespan on the same loop
+    closed_loops: list[int] = []
+    orig_aclose = AgiaGuardian.aclose
+
+    async def _spy_aclose(self: AgiaGuardian) -> None:
+        import asyncio
+
+        closed_loops.append(id(asyncio.get_running_loop()))
+        await orig_aclose(self)
+
+    monkeypatch.setattr(AgiaGuardian, "aclose", _spy_aclose)
+    owned_server = create_mcp_server(config=AgiaConfig())
+    async with Client(owned_server) as oclient:
+        assert (await oclient.call_tool("agia_list_profiles", {})).is_error is False
+    assert len(closed_loops) == 1
 
 
 def test_mcp_transport_security_and_http_app():
@@ -154,7 +202,7 @@ def test_mcp_transport_security_and_http_app():
     assert "agia.internal:*" in sec_custom.allowed_hosts
     assert sec_custom.allowed_origins == ["https://agia.example.com"]
 
-    guardian = AgiaGuardian(config=AgiaConfig(), backend=FakeMcpBackend())
+    guardian = AgiaGuardian(config=AgiaConfig(), backend=_mcp_backend())
     server = create_mcp_server(guardian=guardian)
     http_app = create_mcp_http_app(server, host="127.0.0.1", path="/mcp")
     assert http_app is not None

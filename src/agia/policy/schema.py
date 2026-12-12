@@ -189,31 +189,45 @@ class CheckDefinition(BaseModel):
 
 
 class ProfileDefinition(BaseModel):
-    """Named collection of checks, default enforcement mode, and threshold overrides."""
+    """Named collection of checks, optional inheritance, enforcement mode, and threshold overrides."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str
     description: str = ""
-    checks: list[str] = Field(min_length=1, max_length=DECISIONS_MAX_QUESTIONS)
+    extends: str | None = None
+    checks: list[str] = Field(default_factory=list, max_length=DECISIONS_MAX_QUESTIONS)
+    exclude_checks: list[str] = Field(default_factory=list, max_length=DECISIONS_MAX_QUESTIONS)
     enforcement_mode: EnforcementMode | None = None
     threshold_overrides: dict[str, ThresholdOverride] = Field(default_factory=dict)
 
-    @field_validator("name")
+    @field_validator("name", "extends")
     @classmethod
-    def _validate_name(cls, value: str) -> str:
+    def _validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if not QUESTION_KEY_PATTERN.fullmatch(value):
             msg = f"Profile name {value!r} must match ^[A-Za-z0-9_-]{{1,64}}$"
             raise ValueError(msg)
         return value
 
-    @field_validator("checks")
+    @field_validator("checks", "exclude_checks")
     @classmethod
     def _validate_unique_checks(cls, value: list[str]) -> list[str]:
         if len(set(value)) != len(value):
             msg = "Profile check list must not contain duplicate check IDs"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _validate_checks_or_extends(self) -> ProfileDefinition:
+        if self.extends is None and not self.checks:
+            msg = f"Profile {self.name!r} must define at least one check or set 'extends'"
+            raise ValueError(msg)
+        if self.extends == self.name:
+            msg = f"Profile {self.name!r} cannot extend itself"
+            raise ValueError(msg)
+        return self
 
 
 class PolicyPack(BaseModel):

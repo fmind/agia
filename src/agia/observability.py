@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import importlib
 import sys
-from collections.abc import Generator
+import threading
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from typing import Any, TextIO
 
@@ -13,6 +14,9 @@ import structlog
 from agia.models import GuardResult
 
 logger = structlog.get_logger("agia.audit")
+_ALLOWED_METADATA_KEYS: frozenset[str] = frozenset({"harness", "hook_event", "tenant_id", "agent_id", "environment"})
+_OTEL_INSTRUMENTS: dict[str, Any] | None = None
+_OTEL_LOCK = threading.Lock()
 
 
 def configure_logging(*, json_output: bool = True, stream: TextIO | None = None) -> None:
@@ -43,6 +47,7 @@ def emit_audit_event(
     input_bytes: int,
     attachment_count: int,
     estimated_tokens: int,
+    metadata: Mapping[str, str] | None = None,
 ) -> None:
     """Emit a zero-payload audit log entry for a completed guardrail evaluation.
 
@@ -51,6 +56,11 @@ def emit_audit_event(
     ensure_stderr_logging(json_output=True)
     flagged_checks = [check.check_id for check in result.checks if check.detected_verdict == "flag"]
     blocked_checks = [check.check_id for check in result.checks if check.detected_verdict == "block"]
+    safe_meta = (
+        {k: v[:128] for k, v in metadata.items() if k in _ALLOWED_METADATA_KEYS and isinstance(v, str)}
+        if metadata
+        else {}
+    )
 
     logger.info(
         "agia.guard.evaluate",
@@ -65,6 +75,7 @@ def emit_audit_event(
         provider=result.provider,
         model=result.model,
         profile=result.profile,
+        policy_digest=result.policy_digest,
         latency_ms=result.latency_ms,
         input_bytes=input_bytes,
         attachment_count=attachment_count,
@@ -75,6 +86,7 @@ def emit_audit_event(
         check_count=len(result.checks),
         flagged_checks=flagged_checks,
         blocked_checks=blocked_checks,
+        **safe_meta,
     )
 
 
@@ -119,5 +131,48 @@ def record_span_result(span: Any, result: GuardResult) -> None:
     span.set_attribute("agia.latency_ms", result.latency_ms)
     span.set_attribute("agia.usage.input_tokens", result.usage.total_input_tokens)
     span.set_attribute("agia.usage.api_calls", result.usage.api_calls)
+    if result.policy_digest is not None:
+        span.set_attribute("agia.policy_digest", result.policy_digest)
     if result.upstream_safety_code is not None:
         span.set_attribute("agia.upstream_safety_code", result.upstream_safety_code)
+
+
+def record_metrics(enabled: bool, result: GuardResult) -> None:
+    """Emit standard opt-in OpenTelemetry counters and latency histogram with zero payload data."""
+    global _OTEL_INSTRUMENTS  # noqa: PLW0603
+    if not enabled:
+        return
+    try:
+        metrics_mod = importlib.import_module("opentelemetry.metrics")
+    except ImportError:
+        return
+    instruments = _OTEL_INSTRUMENTS
+    if instruments is None:
+        with _OTEL_LOCK:
+            instruments = _OTEL_INSTRUMENTS
+            if instruments is None:
+                meter = metrics_mod.get_meter("agia")
+                created: dict[str, Any] = {
+                    "evaluations": meter.create_counter(
+                        "agia.evaluations", unit="1", description="Total AGIA guardrail evaluations"
+                    ),
+                    "latency_ms": meter.create_histogram(
+                        "agia.latency_ms", unit="ms", description="AGIA guardrail evaluation latency"
+                    ),
+                    "cost_usd": meter.create_counter(
+                        "agia.estimated_cost_usd", unit="USD", description="Estimated AGIA Decisions API spend"
+                    ),
+                }
+                _OTEL_INSTRUMENTS = created
+                instruments = created
+    attrs = {
+        "agia.profile": result.profile,
+        "agia.verdict": result.verdict,
+        "agia.detected_verdict": result.detected_verdict,
+        "agia.shadow": result.shadow,
+        "agia.degraded": result.degraded,
+    }
+    instruments["evaluations"].add(1, attributes=attrs)
+    instruments["latency_ms"].record(result.latency_ms, attributes=attrs)
+    if result.usage.estimated_cost_usd > 0.0:
+        instruments["cost_usd"].add(result.usage.estimated_cost_usd, attributes=attrs)
