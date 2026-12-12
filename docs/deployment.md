@@ -101,3 +101,29 @@ Structured JSON audit logs are written exclusively to **`stderr`** (never `stdou
 ```
 
 Enable opt-in OpenTelemetry tracing by installing `agia[telemetry]` and setting `AGIA_ENABLE_TELEMETRY=true`. Spans emit only safe scalar attributes (`agia.request_id`, `agia.verdict`, `agia.detected_verdict`, `agia.profile`, `agia.latency_ms`, `agia.usage.input_tokens`, `agia.usage.api_calls`).
+
+## 6. Release Publication & Artifact Verification
+
+Tagged releases (`v*`) trigger `.github/workflows/cd.yml`, which runs `mise run all`, publishes Python wheels and sdists to PyPI via OIDC Trusted Publishing (`environment: pypi`, PEP 740 provenance), builds multi-arch (`linux/amd64`, `linux/arm64`) distroless images on GHCR, scans every platform child with Trivy, signs digests and CycloneDX SBOM attestations keylessly via Sigstore Cosign, and publishes a byte-verified GitHub Release.
+
+> **Sigstore transparency disclosure**: Keyless Cosign signing writes the GitHub Actions OIDC signing identity, workflow ref, certificate, and image digest to the public Sigstore transparency log (Rekor).
+
+Verify a published GHCR image digest and its CycloneDX SBOM attestation before deploying:
+
+```bash
+cosign verify \
+  --certificate-identity 'https://github.com/fmind/agia/.github/workflows/cd.yml@refs/tags/v0.1.0' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  ghcr.io/fmind/agia@sha256:<digest>
+
+cosign verify-attestation --type cyclonedx \
+  --certificate-identity 'https://github.com/fmind/agia/.github/workflows/cd.yml@refs/tags/v0.1.0' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  ghcr.io/fmind/agia@sha256:<platform-digest>
+```
+
+One-time repository setup before pushing `v0.1.0`:
+
+1. Create a GitHub Environment named `pypi` restricted to `v*` tag deployments.
+2. Register a PyPI Trusted Publisher for package `agia` matching owner `fmind`, repository `agia`, workflow `cd.yml`, and environment `pypi`.
+3. Push tag `v0.1.0` (`git tag -s v0.1.0 -m "Release v0.1.0" && git push origin refs/tags/v0.1.0`).

@@ -32,6 +32,7 @@ jactionlint = "2.7.1"
 lefthook = "2.3.2"
 shellcheck = "0.12.0"
 # repo-core:tools:end
+cosign = "3.1.6"
 python = "3.14.10"
 trivy = "0.77.0"
 uv = "0.13.13"
