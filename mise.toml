@@ -158,6 +158,11 @@ description = "Run offline black-box Allure acceptance specifications"
 env.TZ = "UTC"
 run = "uv run --locked pytest tests/acceptance --alluredir=.cache/allure-results --clean-alluredir"
 
+[tasks."test:e2e"]
+description = "Run real-browser Playwright smoke tests for /docs and /redoc"
+env.TZ = "UTC"
+run = "uv run --locked pytest -q -m e2e --allow-hosts=127.0.0.1,::1 --timeout=120"
+
 [tasks."report:acceptance"]
 description = "Generate Markdown acceptance report from Allure results"
 run = "uv run --locked python tests/acceptance/report_acceptance.py .cache/allure-results .cache/acceptance-spec.md"

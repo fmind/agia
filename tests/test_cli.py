@@ -402,3 +402,178 @@ def test_cli_check_attachment_serve_env_and_clean_json_stdout(tmp_path: Path):
     with pytest.raises(SystemExit) as exc_missing_env:
         _parse_passthrough_args(["calibrate", "--env-file"], parser)
     assert exc_missing_env.value.code == 2
+
+
+def test_cli_serve_and_mcp_launchers(monkeypatch: pytest.MonkeyPatch):
+    import importlib
+
+    import granian
+
+    import agia.mcp.server as mcp_server_mod
+
+    cli_main = importlib.import_module("agia.cli.main")
+
+    # Clean up any serve-propagated environment variables on exit.
+    for key in (
+        "AGIA_API_HOST",
+        "AGIA_API_PORT",
+        "AGIA_API_MOUNT_MCP",
+        "AGIA_DEFAULT_PROFILE",
+        "AGIA_ENFORCEMENT_MODE",
+        "AGIA_ON_BACKEND_ERROR",
+        "AGIA_PROVIDER",
+        "AGIA_MODEL",
+        "AGIA_POLICY_PATHS",
+        "AGIA_API_MCP_ALLOWED_HOSTS",
+        "AGIA_API_MCP_ALLOWED_ORIGINS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    created_servers: list[dict[str, Any]] = []
+
+    class FakeGranian:
+        def __init__(
+            self,
+            target: str,
+            *,
+            address: str,
+            port: int,
+            interface: str,
+            factory: bool,
+        ) -> None:
+            self.record: dict[str, Any] = {
+                "target": target,
+                "address": address,
+                "port": port,
+                "interface": interface,
+                "factory": factory,
+                "served": False,
+            }
+            created_servers.append(self.record)
+
+        def serve(self) -> None:
+            self.record["served"] = True
+
+    monkeypatch.setattr(granian, "Granian", FakeGranian)
+    err_serve = io.StringIO()
+    rc_serve = main(
+        [
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8765",
+            "--mount-mcp",
+            "--mode",
+            "shadow",
+        ],
+        stderr=err_serve,
+    )
+    assert rc_serve == 0
+    assert len(created_servers) == 1
+    assert created_servers[0] == {
+        "target": "agia.api.app:create_app",
+        "address": "127.0.0.1",
+        "port": 8765,
+        "interface": "asgi",
+        "factory": True,
+        "served": True,
+    }
+    assert os.environ["AGIA_API_HOST"] == "127.0.0.1"
+    assert os.environ["AGIA_API_PORT"] == "8765"
+    assert os.environ["AGIA_API_MOUNT_MCP"] == "true"
+    assert os.environ["AGIA_ENFORCEMENT_MODE"] == "shadow"
+
+    # Missing optional API extra fails cleanly with exit code 1.
+    monkeypatch.setattr(cli_main, "_has_module", lambda name: name != "granian")
+    err_no_api = io.StringIO()
+    assert main(["serve"], stderr=err_no_api) == 1
+    assert "agia[api]" in err_no_api.getvalue()
+
+    # Missing optional MCP extra fails cleanly with exit code 1.
+    monkeypatch.setattr(cli_main, "_has_module", lambda name: name != "mcp")
+    err_no_mcp = io.StringIO()
+    assert main(["mcp"], stderr=err_no_mcp) == 1
+    assert "agia[mcp]" in err_no_mcp.getvalue()
+
+    # Restore module availability for MCP launcher paths.
+    monkeypatch.setattr(cli_main, "_has_module", lambda _name: True)
+
+    class FakeClosableGuardian:
+        def __init__(self, config: AgiaConfig) -> None:
+            self.config = config
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class FakeMcpServer:
+        def __init__(self, *, fail: bool = False) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self._fail = fail
+
+        def run(self, **kwargs: Any) -> None:
+            self.calls.append(kwargs)
+            if self._fail:
+                raise RuntimeError("mcp_run_boom")
+
+    guardians: list[FakeClosableGuardian] = []
+    servers: list[FakeMcpServer] = []
+    fail_next = False
+
+    def _fake_create_guardian(config: AgiaConfig) -> FakeClosableGuardian:
+        g = FakeClosableGuardian(config)
+        guardians.append(g)
+        return g
+
+    def _fake_create_mcp_server(*, guardian: Any) -> FakeMcpServer:
+        assert guardian is guardians[-1]
+        s = FakeMcpServer(fail=fail_next)
+        servers.append(s)
+        return s
+
+    monkeypatch.setattr(cli_main, "_create_guardian", _fake_create_guardian)
+    monkeypatch.setattr(mcp_server_mod, "create_mcp_server", _fake_create_mcp_server)
+
+    # stdio transport path
+    rc_stdio = main(["mcp", "--transport", "stdio", "--profile", "strict"], stderr=io.StringIO())
+    assert rc_stdio == 0
+    assert guardians[-1].config.default_profile == "strict"
+    assert guardians[-1].closed is True
+    assert servers[-1].calls == [{"transport": "stdio"}]
+
+    # streamable-http transport path with explicit host/origin allowlists
+    rc_http = main(
+        [
+            "mcp",
+            "--transport",
+            "streamable-http",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8766",
+            "--allowed-host",
+            "127.0.0.1:8766",
+            "--allowed-origin",
+            "http://127.0.0.1:8766",
+        ],
+        stderr=io.StringIO(),
+    )
+    assert rc_http == 0
+    assert guardians[-1].closed is True
+    http_call = servers[-1].calls[0]
+    assert http_call["transport"] == "streamable-http"
+    assert http_call["host"] == "127.0.0.1"
+    assert http_call["port"] == 8766
+    assert http_call["stateless_http"] is True
+    assert http_call["json_response"] is True
+    sec = http_call["transport_security"]
+    assert sec.enable_dns_rebinding_protection is True
+    assert "127.0.0.1:8766" in sec.allowed_hosts
+    assert "http://127.0.0.1:8766" in sec.allowed_origins
+
+    # Failure inside server.run still closes guardian cleanly in finally.
+    fail_next = True
+    with pytest.raises(RuntimeError, match="mcp_run_boom"):
+        main(["mcp", "--transport", "stdio"], stderr=io.StringIO())
+    assert guardians[-1].closed is True

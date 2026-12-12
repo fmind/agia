@@ -251,6 +251,7 @@ mise run install          # Sync locked deps with malware check + install Git ho
 mise run check:local      # Ruff, dprint, ty, deptry, jactionlint, mise, betterleaks
 mise run test             # Offline hermetic unit and Hypothesis property tests
 mise run test:acceptance  # Offline black-box Allure living acceptance specs
+mise run test:e2e         # Real-browser Playwright smoke tests for /docs and /redoc
 mise run report:acceptance # Sanitize Allure results, scan leaks, render Markdown spec
 mise run check:test-diff  # Test-weakening audit and >= 90% diff branch coverage
 mise run all              # Full static checks, unit tests, acceptance specs, wheel build

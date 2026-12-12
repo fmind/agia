@@ -33,7 +33,7 @@ _DOCS_CSP = (
     b"default-src 'self'; "
     b"script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
     b"style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
-    b"img-src 'self' data: https://fastapi.tiangolo.com; "
+    b"img-src 'self' data: https://fastapi.tiangolo.com https://cdn.redoc.ly; "
     b"font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; "
     b"worker-src 'self' blob:"
 )
