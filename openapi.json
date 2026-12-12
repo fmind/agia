@@ -3,7 +3,7 @@
   "info": {
     "title": "AGIA Guardrail API",
     "description": "**AGIA** (*AI Guardrail for Intelligent Agents*) evaluates untrusted prompts,\nmulti-turn agent traces, tool calls, and multimodal attachments against YAML\nIT-security policies using Google Gemini Decision 1 (`gemini-decision-1`).\n\n### Perimeter Authentication\n\nAGIA does **not** ship built-in HTTP authentication middleware. Deploy this\nservice behind perimeter IAM or an API gateway (Cloud Run IAM, Apigee, Envoy,\nor mTLS) that authenticates callers before forwarding traffic.",
-    "version": "0.1.1"
+    "version": "0.1.2"
   },
   "paths": {
     "/v1/evaluate": {
@@ -780,7 +780,7 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "default": "0.1.1"
+            "default": "0.1.2"
           }
         },
         "additionalProperties": false,
@@ -840,7 +840,7 @@
           "version": {
             "type": "string",
             "title": "Version",
-            "default": "0.1.1"
+            "default": "0.1.2"
           },
           "checks_loaded": {
             "type": "integer",

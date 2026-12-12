@@ -4,6 +4,12 @@ All notable changes to AGIA are documented in this file. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-12
+
+### Fixed
+
+- Passed `--scanners vuln,secret` when generating per-platform CycloneDX SBOMs in `.github/workflows/cd.yml` so Trivy does not fail on standard Debian 13 distroless OS package licenses while keeping vulnerability and secret gates strict.
+
 ## [0.1.1] - 2026-12-12
 
 ### Fixed

@@ -178,7 +178,7 @@ jobs:
       - name: Generate platform SBOMs
         run: |
           while IFS=$'\t' read -r platform digest; do
-            trivy --config trivy.yaml image --skip-dirs '' --platform "$platform" --format cyclonedx --output "$RUNNER_TEMP/sbom-${platform//\//-}.cdx.json" "$IMAGE_REPOSITORY@$digest"
+            trivy --config trivy.yaml image --skip-dirs '' --scanners vuln,secret --platform "$platform" --format cyclonedx --output "$RUNNER_TEMP/sbom-${platform//\//-}.cdx.json" "$IMAGE_REPOSITORY@$digest"
           done < "$RUNNER_TEMP/platforms.tsv"
       - name: Sign image
         run: cosign sign --yes "$IMAGE"

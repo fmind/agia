@@ -2,7 +2,7 @@
 
 [project]
 name = "agia"
-version = "0.1.1"
+version = "0.1.2"
 description = "AI Guardrail for Intelligent Agents built on Google Gemini Decision 1"
 readme = "README.md"
 requires-python = ">=3.14"
