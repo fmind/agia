@@ -109,6 +109,7 @@ class AgiaConfig(BaseModel):
     on_backend_error: BackendErrorPolicy = "fail_closed"
     policy_paths: tuple[Path, ...] = ()
     enable_prechecks: bool = True
+    short_circuit_on_precheck_block: bool = False
     enable_telemetry: bool = False
 
     @classmethod
@@ -139,6 +140,7 @@ class AgiaConfig(BaseModel):
         default_profile = (source.get("AGIA_DEFAULT_PROFILE") or "default").strip() or "default"
         policy_paths = _parse_policy_paths(source.get("AGIA_POLICY_PATHS"))
         enable_prechecks = _parse_bool_env(source.get("AGIA_ENABLE_PRECHECKS"), default=True)
+        short_circuit = _parse_bool_env(source.get("AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK"), default=False)
         enable_telemetry = _parse_bool_env(source.get("AGIA_ENABLE_TELEMETRY"), default=False)
 
         return cls(
@@ -154,5 +156,6 @@ class AgiaConfig(BaseModel):
             on_backend_error=error_policy_raw,
             policy_paths=policy_paths,
             enable_prechecks=enable_prechecks,
+            short_circuit_on_precheck_block=short_circuit,
             enable_telemetry=enable_telemetry,
         )

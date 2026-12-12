@@ -10,7 +10,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -23,7 +23,8 @@ from agia.config import (
 )
 from agia.exceptions import AgiaError, PolicyConfigError
 from agia.integrations.harnesses import BLOCK_EXIT_CODE, HARNESS_NAMES, HarnessName, run_hook_stdin
-from agia.models import DecisionQuestion, GuardRequest, GuardResult
+from agia.models import Attachment, DecisionQuestion, GuardRequest, GuardResult
+from agia.observability import ensure_stderr_logging
 from agia.policy.registry import PolicyRegistry
 
 _ENV_LINE_MIN_PARTS = 2
@@ -154,24 +155,30 @@ def _format_check_text(result: GuardResult) -> str:
     return "\n".join(lines)
 
 
-def _read_check_input(args: argparse.Namespace, *, stdin: TextIO) -> str:
+def _read_check_input(args: argparse.Namespace, *, stdin: TextIO) -> str | None:
     if args.file:
         return Path(args.file).read_text(encoding="utf-8")
     if args.text is not None and args.text != "-":
         return str(args.text)
-    return stdin.read()
+    if args.text == "-" or not getattr(args, "attachment", None):
+        return stdin.read()
+    return None
 
 
 async def _run_check(
     args: argparse.Namespace,
     *,
-    text: str,
+    text: str | None,
     guardian: Any | None,
     stdout: TextIO,
     stderr: TextIO,
 ) -> int:
-    if not text:
-        stderr.write("error: no input text provided (pass text, --file, or pipe stdin)\n")
+    attachment_paths = getattr(args, "attachment", None) or []
+    attachments = [
+        Attachment.from_file(path, resolution=getattr(args, "resolution", "low")) for path in attachment_paths
+    ]
+    if not text and not attachments:
+        stderr.write("error: no input text or attachments provided (pass text, --file, --attachment, or pipe stdin)\n")
         return 1
 
     config = build_config_from_args(args)
@@ -179,7 +186,8 @@ async def _run_check(
     active = guardian if guardian is not None else _create_guardian(config)
     try:
         request = GuardRequest(
-            text=text,
+            text=text or None,
+            attachments=attachments,
             profile=args.profile,
             checks=args.checks or None,
             enforcement_mode=_resolve_enforcement_mode(args.mode) if args.mode else None,
@@ -416,9 +424,50 @@ async def _run_hook(
 
 
 def _resolve_server_bind(args: argparse.Namespace) -> tuple[str, int]:
-    host = args.host or os.environ.get("AGIA_HOST") or os.environ.get("HOST") or "127.0.0.1"
-    raw_port = args.port or int(os.environ.get("AGIA_PORT") or os.environ.get("PORT") or "8000")
+    host = (
+        args.host
+        or os.environ.get("AGIA_API_HOST")
+        or os.environ.get("AGIA_HOST")
+        or os.environ.get("HOST")
+        or "127.0.0.1"
+    )
+    raw_port = args.port or int(
+        os.environ.get("AGIA_API_PORT") or os.environ.get("AGIA_PORT") or os.environ.get("PORT") or "8000"
+    )
     return host, raw_port
+
+
+_SERVE_STR_ENV_MAP: tuple[tuple[str, str], ...] = (
+    ("profile", "AGIA_DEFAULT_PROFILE"),
+    ("mode", "AGIA_ENFORCEMENT_MODE"),
+    ("on_backend_error", "AGIA_ON_BACKEND_ERROR"),
+    ("provider", "AGIA_PROVIDER"),
+    ("model", "AGIA_MODEL"),
+)
+
+
+def _propagate_serve_env(
+    args: argparse.Namespace,
+    *,
+    host: str,
+    port: int,
+    env: MutableMapping[str, str] | None = None,
+) -> None:
+    target = os.environ if env is None else env
+    if args.mount_mcp:
+        target["AGIA_API_MOUNT_MCP"] = "true"
+    target["AGIA_API_HOST"] = host
+    target["AGIA_API_PORT"] = str(port)
+    for attr, env_name in _SERVE_STR_ENV_MAP:
+        value = getattr(args, attr, None)
+        if value:
+            target[env_name] = str(value)
+    if getattr(args, "policy_path", None):
+        target["AGIA_POLICY_PATHS"] = ",".join(str(p) for p in args.policy_path)
+    if getattr(args, "allowed_host", None):
+        target["AGIA_API_MCP_ALLOWED_HOSTS"] = json.dumps(list(args.allowed_host))
+    if getattr(args, "allowed_origin", None):
+        target["AGIA_API_MCP_ALLOWED_ORIGINS"] = json.dumps(list(args.allowed_origin))
 
 
 def _run_serve(args: argparse.Namespace, *, stderr: TextIO) -> int:
@@ -427,10 +476,7 @@ def _run_serve(args: argparse.Namespace, *, stderr: TextIO) -> int:
         stderr.write("error: API server requires optional extra: uv pip install 'agia[api]'\n")
         return 1
     host, port = _resolve_server_bind(args)
-    if args.mount_mcp:
-        os.environ["AGIA_API_MOUNT_MCP"] = "true"
-    os.environ["AGIA_API_HOST"] = host
-    os.environ["AGIA_API_PORT"] = str(port)
+    _propagate_serve_env(args, host=host, port=port)
     granian_module = importlib.import_module("granian")
     granian_cls: Any = granian_module.Granian
     server = granian_cls(
@@ -451,25 +497,29 @@ def _run_mcp(args: argparse.Namespace, *, stderr: TextIO) -> int:
         return 1
     mcp_module = importlib.import_module("agia.mcp.server")
     config = build_config_from_args(args)
-    server = mcp_module.create_mcp_server(config=config)
-    if args.transport == "stdio":
-        server.run(transport="stdio")
+    guardian = _create_guardian(config)
+    server = mcp_module.create_mcp_server(guardian=guardian)
+    try:
+        if args.transport == "stdio":
+            server.run(transport="stdio")
+            return 0
+        host, port = _resolve_server_bind(args)
+        security = mcp_module.build_transport_security(
+            host=host,
+            allowed_hosts=args.allowed_host or None,
+            allowed_origins=args.allowed_origin or None,
+        )
+        server.run(
+            transport="streamable-http",
+            host=host,
+            port=port,
+            stateless_http=True,
+            json_response=True,
+            transport_security=security,
+        )
         return 0
-    host, port = _resolve_server_bind(args)
-    security = mcp_module.build_transport_security(
-        host=host,
-        allowed_hosts=args.allowed_host or None,
-        allowed_origins=args.allowed_origin or None,
-    )
-    server.run(
-        transport="streamable-http",
-        host=host,
-        port=port,
-        stateless_http=True,
-        json_response=True,
-        transport_security=security,
-    )
-    return 0
+    finally:
+        asyncio.run(guardian.aclose())
 
 
 def _find_repo_root() -> Path | None:
@@ -520,6 +570,14 @@ def _add_runtime_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     p_serve.add_argument("--host", default=None, help="Bind host (default: $HOST or 127.0.0.1)")
     p_serve.add_argument("--port", type=int, default=None, help="Bind port (default: $PORT or 8000)")
     p_serve.add_argument("--mount-mcp", action="store_true", help="Mount MCP Streamable HTTP at /mcp")
+    p_serve.add_argument("--allowed-host", action="append", default=None)
+    p_serve.add_argument("--allowed-origin", action="append", default=None)
+    p_serve.add_argument("--profile", default=None)
+    p_serve.add_argument("--mode", choices=["enforce", "shadow"], default=None)
+    p_serve.add_argument("--on-backend-error", choices=["fail_closed", "fail_open"], default=None)
+    p_serve.add_argument("--policy-path", action="append", default=None)
+    p_serve.add_argument("--provider", choices=["aistudio", "vertex"], default=None)
+    p_serve.add_argument("--model", default=None)
     p_serve.add_argument("--env-file", default=None)
 
     p_mcp = subparsers.add_parser("mcp", help="Run the AGIA MCP server (requires agia[mcp])")
@@ -528,16 +586,21 @@ def _add_runtime_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     p_mcp.add_argument("--port", type=int, default=None)
     p_mcp.add_argument("--allowed-host", action="append", default=None)
     p_mcp.add_argument("--allowed-origin", action="append", default=None)
+    p_mcp.add_argument("--profile", default=None)
+    p_mcp.add_argument("--mode", choices=["enforce", "shadow"], default=None)
+    p_mcp.add_argument("--on-backend-error", choices=["fail_closed", "fail_open"], default=None)
     p_mcp.add_argument("--policy-path", action="append", default=None)
     p_mcp.add_argument("--provider", choices=["aistudio", "vertex"], default=None)
     p_mcp.add_argument("--model", default=None)
     p_mcp.add_argument("--env-file", default=None)
 
-    p_bench = subparsers.add_parser("bench", help="Run reproducible IT-security benchmarks")
+    p_bench = subparsers.add_parser("bench", add_help=False, help="Run reproducible IT-security benchmarks")
     p_bench.add_argument("--env-file", default=None)
     p_bench.add_argument("script_args", nargs=argparse.REMAINDER)
 
-    p_cal = subparsers.add_parser("calibrate", help="Calibrate YAML check thresholds on the calibration split")
+    p_cal = subparsers.add_parser(
+        "calibrate", add_help=False, help="Calibrate YAML check thresholds on the calibration split"
+    )
     p_cal.add_argument("--env-file", default=None)
     p_cal.add_argument("script_args", nargs=argparse.REMAINDER)
 
@@ -551,9 +614,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"agia {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    p_check = subparsers.add_parser("check", help="Evaluate text against AGIA security policies")
+    p_check = subparsers.add_parser(
+        "check", help="Evaluate text or multimodal attachments against AGIA security policies"
+    )
     p_check.add_argument("text", nargs="?", default=None, help="Text to inspect (or '-' for stdin)")
     p_check.add_argument("--file", default=None, help="Read input text from a UTF-8 file")
+    p_check.add_argument(
+        "--attachment",
+        action="append",
+        default=None,
+        help="Path to an image or PDF file to inspect (repeatable)",
+    )
+    p_check.add_argument(
+        "--resolution",
+        choices=["low", "medium", "high", "ultra_high"],
+        default="low",
+        help="Media resolution for --attachment files (default: low)",
+    )
     p_check.add_argument("--profile", default=None, help="Named policy profile (e.g. default, strict)")
     p_check.add_argument("--checks", nargs="+", default=None, help="Explicit subset of check IDs")
     p_check.add_argument("--mode", choices=["enforce", "shadow"], default=None, help="Enforcement mode")
@@ -619,6 +696,37 @@ def _dispatch(
     return 1
 
 
+def _parse_passthrough_args(
+    raw_argv: Sequence[str],
+    parser: argparse.ArgumentParser,
+) -> argparse.Namespace | None:
+    """Parse bench/calibrate pass-through args preserving flag order while extracting --env-file."""
+    if not raw_argv or raw_argv[0] not in {"bench", "calibrate"}:
+        return None
+    command = raw_argv[0]
+    env_file: str | None = None
+    script_args: list[str] = []
+    idx = 1
+    while idx < len(raw_argv):
+        arg = raw_argv[idx]
+        if arg == "--":
+            script_args.extend(raw_argv[idx + 1 :])
+            break
+        if arg == "--env-file":
+            if idx + 1 >= len(raw_argv):
+                parser.error("--env-file requires a value")
+            env_file = raw_argv[idx + 1]
+            idx += 2
+            continue
+        if arg.startswith("--env-file="):
+            env_file = arg.split("=", 1)[1]
+            idx += 1
+            continue
+        script_args.append(arg)
+        idx += 1
+    return argparse.Namespace(command=command, env_file=env_file, script_args=script_args)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -628,8 +736,11 @@ def main(
     stderr: TextIO | None = None,
 ) -> int:
     """CLI entrypoint returning process exit code (0=ok, 1=error, 2=blocked)."""
+    ensure_stderr_logging(json_output=True)
     parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+    passthrough = _parse_passthrough_args(raw_argv, parser)
+    args = passthrough if passthrough is not None else parser.parse_args(raw_argv)
     in_stream = stdin if stdin is not None else sys.stdin
     out_stream = stdout if stdout is not None else sys.stdout
     err_stream = stderr if stderr is not None else sys.stderr

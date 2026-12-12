@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import mimetypes
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -66,6 +69,56 @@ class Attachment(BaseModel):
                 msg = "Attachment 'uri' must be a valid https:// URL with a non-empty hostname"
                 raise ValueError(msg)
         return self
+
+    @classmethod
+    def from_file(
+        cls,
+        path: Path | str,
+        *,
+        mime_type: str | None = None,
+        resolution: MediaResolution = "low",
+    ) -> Attachment:
+        """Load a local image or PDF file into an inline base64 Attachment."""
+        target = Path(path)
+        if not target.is_file():
+            msg = f"Attachment file not found: {target}"
+            raise FileNotFoundError(msg)
+        raw_bytes = target.read_bytes()
+        if not raw_bytes:
+            msg = f"Attachment file is empty: {target}"
+            raise ValueError(msg)
+        resolved_mime = mime_type
+        if not resolved_mime:
+            guessed, _ = mimetypes.guess_type(target.name)
+            resolved_mime = _sniff_mime_type(raw_bytes) or guessed
+        if not resolved_mime:
+            msg = f"Could not determine MIME type for attachment {target.name!r}; pass mime_type explicitly"
+            raise ValueError(msg)
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return cls(
+            mime_type=resolved_mime,
+            data=encoded,
+            resolution=resolution,
+            filename=target.name,
+        )
+
+
+def _sniff_mime_type(raw_bytes: bytes) -> str | None:
+    if raw_bytes.startswith(b"%PDF-"):
+        return "application/pdf"
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if raw_bytes.startswith(b"BM"):
+        return "image/bmp"
+    if raw_bytes.startswith((b"II*\x00", b"MM\x00*")):
+        return "image/tiff"
+    return None
 
 
 class ToolCall(BaseModel):

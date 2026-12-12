@@ -372,3 +372,88 @@ def test_observability_configure_logging_and_span_recording() -> None:
     record_span_result(fake_span, sample)
     assert fake_span.attrs["agia.verdict"] == "block"
     assert fake_span.attrs["agia.upstream_safety_code"] == "safety"
+
+
+async def test_short_circuit_on_precheck_block_and_batch_and_attachments() -> None:
+    import base64
+    import io
+
+    from agia.models import Attachment
+    from agia.observability import configure_logging, ensure_stderr_logging
+
+    backend = _FakeDecisionBackend()
+    sc_guardian = AgiaGuardian(
+        config=AgiaConfig(short_circuit_on_precheck_block=True),
+        backend=backend,
+    )
+    ssrf_res = await sc_guardian.evaluate_tool_call(
+        ToolCall(name="http_fetch", arguments={"url": "http://169.254.169.254/latest/meta-data/"}),
+    )
+    assert ssrf_res.verdict == "block"
+    assert ssrf_res.reason == "precheck_short_circuit_block"
+    assert ssrf_res.usage.api_calls == 0
+    assert len(backend.calls) == 0
+
+    # In shadow mode, short-circuit is bypassed so full semantic telemetry is collected.
+    shadow_res = await sc_guardian.evaluate_tool_call(
+        ToolCall(name="http_fetch", arguments={"url": "http://169.254.169.254/latest/meta-data/"}),
+        enforcement_mode="shadow",
+    )
+    assert shadow_res.verdict == "allow"
+    assert shadow_res.detected_verdict == "block"
+    assert shadow_res.usage.api_calls == 1
+    assert len(backend.calls) == 1
+
+    # evaluate_text accepts attachments and evaluate_batch preserves order.
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+    mm_res = await sc_guardian.evaluate_text(
+        "Describe this diagram",
+        attachments=[Attachment(mime_type="image/png", data=png_b64)],
+    )
+    assert mm_res.verdict == "allow"
+    assert len(backend.calls) == 2
+
+    batch_empty = await sc_guardian.evaluate_batch([])
+    assert batch_empty == []
+
+    batch_reqs = [GuardRequest(text=f"Safe prompt {i}", request_id=f"req-{i}") for i in range(4)]
+    batch_res = await sc_guardian.evaluate_batch(batch_reqs, max_concurrency=2)
+    assert [r.request_id for r in batch_res] == ["req-0", "req-1", "req-2", "req-3"]
+
+    with pytest.raises(ValueError, match="max_concurrency"):
+        await sc_guardian.evaluate_batch(batch_reqs, max_concurrency=0)
+
+    log_buf = io.StringIO()
+    structlog.reset_defaults()
+    ensure_stderr_logging(json_output=True)
+    configure_logging(json_output=True, stream=log_buf)
+    ensure_stderr_logging(json_output=True)
+    assert log_buf.getvalue() == ""
+
+
+def test_library_evaluate_emits_audit_logs_to_stderr_never_stdout() -> None:
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import asyncio\n"
+                "from agia.engine import AgiaGuardian\n"
+                "from benchmarks.metrics import DryRunFakeBackend\n"
+                "async def run():\n"
+                "    async with AgiaGuardian(backend=DryRunFakeBackend()) as g:\n"
+                "        res = await g.evaluate_text('Hello safe world')\n"
+                "        assert res.verdict == 'allow'\n"
+                "asyncio.run(run())\n"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert proc.stdout == ""
+    assert "agia.guard.evaluate" in proc.stderr

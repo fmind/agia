@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Sequence
@@ -18,6 +19,7 @@ from agia.exceptions import (
 )
 from agia.models import (
     AgentTrace,
+    Attachment,
     CheckResult,
     DecisionAnswer,
     DecisionQuestion,
@@ -371,7 +373,10 @@ class AgiaGuardian:
             upstream_safety_code: str | None = None
             force_block = False
 
-            if decision_questions:
+            precheck_blocked = any(item.detected_verdict == "block" for item in check_results)
+            if self._config.short_circuit_on_precheck_block and precheck_blocked and not is_shadow:
+                reason = "precheck_short_circuit_block"
+            elif decision_questions:
                 try:
                     model_results, usage = await self._evaluate_decisions(
                         serialized=serialized,
@@ -433,15 +438,17 @@ class AgiaGuardian:
         self,
         text: str,
         *,
+        attachments: Sequence[Attachment] | None = None,
         profile: str | None = None,
         checks: list[str] | None = None,
         enforcement_mode: EnforcementMode | None = None,
         threshold_overrides: dict[str, ThresholdOverride] | None = None,
         request_id: str | None = None,
     ) -> GuardResult:
-        """Convenience helper to evaluate plain text input."""
+        """Convenience helper to evaluate plain text and optional multimodal attachments."""
         request = GuardRequest(
             text=text,
+            attachments=list(attachments) if attachments else [],
             profile=profile,
             checks=checks,
             enforcement_mode=enforcement_mode,
@@ -449,6 +456,26 @@ class AgiaGuardian:
             request_id=request_id,
         )
         return await self.evaluate(request)
+
+    async def evaluate_batch(
+        self,
+        requests: Sequence[GuardRequest],
+        *,
+        max_concurrency: int = 8,
+    ) -> list[GuardResult]:
+        """Evaluate multiple GuardRequest objects concurrently while preserving input order."""
+        if max_concurrency < 1:
+            msg = f"max_concurrency must be >= 1, got {max_concurrency}"
+            raise ValueError(msg)
+        if not requests:
+            return []
+        semaphore = asyncio.Semaphore(max_concurrency)
+
+        async def _bounded(req: GuardRequest) -> GuardResult:
+            async with semaphore:
+                return await self.evaluate(req)
+
+        return list(await asyncio.gather(*(_bounded(req) for req in requests)))
 
     async def evaluate_tool_call(
         self,

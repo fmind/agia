@@ -236,10 +236,17 @@ def test_cli_config_overlay_bind_resolution_and_safe_bench(tmp_path: Path, monke
     assert cfg.on_backend_error == "fail_open"
     assert tmp_path in cfg.policy_paths
 
+    monkeypatch.delenv("AGIA_API_HOST", raising=False)
+    monkeypatch.delenv("AGIA_API_PORT", raising=False)
     monkeypatch.setenv("AGIA_HOST", "127.0.0.2")
     monkeypatch.setenv("AGIA_PORT", "9090")
     serve_args = parser.parse_args(["serve"])
     assert _resolve_server_bind(serve_args) == ("127.0.0.2", 9090)
+
+    # AGIA_API_HOST / AGIA_API_PORT (matching ApiSettings) take precedence over AGIA_HOST / AGIA_PORT
+    monkeypatch.setenv("AGIA_API_HOST", "127.0.0.3")
+    monkeypatch.setenv("AGIA_API_PORT", "9191")
+    assert _resolve_server_bind(serve_args) == ("127.0.0.3", 9191)
 
     cli_override_args = parser.parse_args(["serve", "--host", "127.0.0.1", "--port", "8123"])
     assert _resolve_server_bind(cli_override_args) == ("127.0.0.1", 8123)
@@ -270,3 +277,128 @@ def test_cli_doctor_text_output_and_invalid_policy(tmp_path: Path, monkeypatch: 
     rc_bad = main(["doctor", "--policy-path", str(bad_yaml)], stdout=out_bad, stderr=io.StringIO())
     assert rc_bad == 1
     assert "policy: FAILED" in out_bad.getvalue()
+
+
+def test_cli_check_attachment_serve_env_and_clean_json_stdout(tmp_path: Path):
+    import subprocess
+    import sys
+
+    from agia.cli.main import _propagate_serve_env
+
+    g = _guardian()
+    pdf_path = tmp_path / "invoice.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+
+    out_att = io.StringIO()
+    err_att = io.StringIO()
+    rc_att = main(
+        ["check", "--attachment", str(pdf_path), "--resolution", "medium", "--format", "json"],
+        guardian=g,
+        stdout=out_att,
+        stderr=err_att,
+    )
+    assert rc_att == 0
+    assert json.loads(out_att.getvalue())["verdict"] == "allow"
+
+    # Unrecognized arguments fail cleanly on non-bench commands
+    with pytest.raises(SystemExit) as exc_sys:
+        main(["doctor", "--totally-unknown-flag"], stdout=io.StringIO(), stderr=io.StringIO())
+    assert exc_sys.value.code == 2
+
+    # _propagate_serve_env exports all serve CLI overrides into target mapping cleanly
+    parser = build_parser()
+    serve_args = parser.parse_args(
+        [
+            "serve",
+            "--mount-mcp",
+            "--profile",
+            "strict",
+            "--mode",
+            "shadow",
+            "--on-backend-error",
+            "fail_open",
+            "--provider",
+            "vertex",
+            "--model",
+            "gemini-decision-1",
+            "--policy-path",
+            str(tmp_path),
+            "--allowed-host",
+            "agia.internal:*",
+            "--allowed-origin",
+            "https://agia.internal",
+        ]
+    )
+    env_map: dict[str, str] = {}
+    _propagate_serve_env(serve_args, host="127.0.0.1", port=8080, env=env_map)
+    assert env_map["AGIA_API_MOUNT_MCP"] == "true"
+    assert env_map["AGIA_DEFAULT_PROFILE"] == "strict"
+    assert env_map["AGIA_ENFORCEMENT_MODE"] == "shadow"
+    assert env_map["AGIA_ON_BACKEND_ERROR"] == "fail_open"
+    assert env_map["AGIA_PROVIDER"] == "vertex"
+    assert env_map["AGIA_MODEL"] == "gemini-decision-1"
+    assert env_map["AGIA_POLICY_PATHS"] == str(tmp_path)
+    assert json.loads(env_map["AGIA_API_MCP_ALLOWED_HOSTS"]) == ["agia.internal:*"]
+    assert json.loads(env_map["AGIA_API_MCP_ALLOWED_ORIGINS"]) == ["https://agia.internal"]
+
+    minimal_env: dict[str, str] = {}
+    _propagate_serve_env(parser.parse_args(["serve"]), host="127.0.0.1", port=8000, env=minimal_env)
+    assert minimal_env == {"AGIA_API_HOST": "127.0.0.1", "AGIA_API_PORT": "8000"}
+
+    # In-process calibrate pass-through forwarding without `--`
+    assert main(["calibrate", "--help"], stdout=io.StringIO(), stderr=io.StringIO()) == 0
+
+    # Subprocess check: audit logging goes to stderr, leaving stdout 100% pure JSON
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from agia.cli.main import main; "
+                "from agia.engine import AgiaGuardian; "
+                "from benchmarks.metrics import DryRunFakeBackend; "
+                "raise SystemExit(main(['check', '--format', 'json', 'Hello safe world'], "
+                "guardian=AgiaGuardian(backend=DryRunFakeBackend())))"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    parsed = json.loads(proc.stdout)
+    assert parsed["verdict"] == "allow"
+    assert "agia.guard.evaluate" in proc.stderr
+
+    # Bench/calibrate subcommands forward flags cleanly without requiring `--`
+    bench_proc = subprocess.run(
+        [sys.executable, "-m", "agia", "calibrate", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bench_proc.returncode == 0
+    assert "--split" in bench_proc.stdout
+
+    # _parse_passthrough_args preserves exact flag ordering and extracts --env-file at any position
+    from agia.cli.main import _parse_passthrough_args
+
+    p_order = _parse_passthrough_args(
+        ["calibrate", "--split", "calibration", "--dry-run", "--max-usd", "0.50", "--env-file", "custom.env"],
+        parser,
+    )
+    assert p_order is not None
+    assert p_order.env_file == "custom.env"
+    assert p_order.script_args == ["--split", "calibration", "--dry-run", "--max-usd", "0.50"]
+
+    p_eq = _parse_passthrough_args(
+        ["bench", "--env-file=alt.env", "--split", "test", "--", "--env-file", "literal"],
+        parser,
+    )
+    assert p_eq is not None
+    assert p_eq.env_file == "alt.env"
+    assert p_eq.script_args == ["--split", "test", "--env-file", "literal"]
+
+    with pytest.raises(SystemExit) as exc_missing_env:
+        _parse_passthrough_args(["calibrate", "--env-file"], parser)
+    assert exc_missing_env.value.code == 2

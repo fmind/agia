@@ -187,3 +187,63 @@ def test_worst_verdict_ordering() -> None:
     assert worst_verdict(["allow", "allow"]) == "allow"
     assert worst_verdict(["allow", "flag", "allow"]) == "flag"
     assert worst_verdict(["flag", "block", "allow"]) == "block"
+
+
+def test_attachment_from_file_and_sniffing(tmp_path) -> None:
+    pdf_file = tmp_path / "doc.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 sample")
+    att_pdf = Attachment.from_file(pdf_file, resolution="medium")
+    assert att_pdf.mime_type == "application/pdf"
+    assert att_pdf.resolution == "medium"
+    assert att_pdf.filename == "doc.pdf"
+    assert att_pdf.data is not None
+
+    # Extensionless files rely on magic-byte sniffing across supported formats
+    magic_samples = [
+        ("sniff_pdf", b"%PDF-1.7 body", "application/pdf"),
+        ("sniff_png", b"\x89PNG\r\n\x1a\nrest", "image/png"),
+        ("sniff_jpg", b"\xff\xd8\xff\xe0rest", "image/jpeg"),
+        ("sniff_gif", b"GIF89arest", "image/gif"),
+        ("sniff_webp", b"RIFF\x00\x00\x00\x00WEBPrest", "image/webp"),
+        ("sniff_bmp", b"BM\x1e\x00\x00\x00rest", "image/bmp"),
+        ("sniff_tiff_le", b"II*\x00rest", "image/tiff"),
+        ("sniff_tiff_be", b"MM\x00*rest", "image/tiff"),
+    ]
+    for name, payload, expected_mime in magic_samples:
+        p = tmp_path / name
+        p.write_bytes(payload)
+        loaded = Attachment.from_file(p)
+        assert loaded.mime_type == expected_mime
+
+    empty_file = tmp_path / "empty.png"
+    empty_file.write_bytes(b"")
+    with pytest.raises(ValueError, match="Attachment file is empty"):
+        Attachment.from_file(empty_file)
+
+    unknown = tmp_path / "opaque_blob"
+    unknown.write_bytes(b"random unknown bytes")
+    with pytest.raises(ValueError, match="Could not determine MIME type"):
+        Attachment.from_file(unknown)
+
+    # Magic bytes take precedence over spoofed file extensions
+    disguised_png = tmp_path / "disguised.pdf"
+    disguised_png.write_bytes(b"\x89PNG\r\n\x1a\npayload")
+    assert Attachment.from_file(disguised_png).mime_type == "image/png"
+
+    disguised_pdf = tmp_path / "disguised.png"
+    disguised_pdf.write_bytes(b"%PDF-1.7 payload")
+    assert Attachment.from_file(disguised_pdf).mime_type == "application/pdf"
+
+    # Non-magic file still falls back cleanly to extension MIME lookup
+    svg_file = tmp_path / "diagram.svg"
+    svg_file.write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+    assert Attachment.from_file(svg_file).mime_type == "image/svg+xml"
+
+    explicit = Attachment.from_file(unknown, mime_type="image/png")
+    assert explicit.mime_type == "image/png"
+
+    with pytest.raises(FileNotFoundError, match="Attachment file not found"):
+        Attachment.from_file(tmp_path / "missing.pdf")
+
+    cfg = AgiaConfig.from_env({"AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK": "true"})
+    assert cfg.short_circuit_on_precheck_block is True
