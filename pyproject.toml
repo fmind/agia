@@ -9,6 +9,27 @@ requires-python = ">=3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Médéric Hurier (Fmind)" }]
+keywords = [
+  "ai-security",
+  "agent-security",
+  "appsec",
+  "gemini",
+  "gemini-decision-1",
+  "guardrails",
+  "mcp",
+  "prompt-injection",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Security",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
 dependencies = [
   "google-genai>=3.9.0",
   "pydantic>=2.11",
@@ -42,8 +63,11 @@ all = [
 agia = "agia.cli.main:main"
 
 [project.urls]
+Homepage = "https://github.com/fmind/agia"
+Documentation = "https://github.com/fmind/agia#readme"
 Repository = "https://github.com/fmind/agia"
 Issues = "https://github.com/fmind/agia/issues"
+Changelog = "https://github.com/fmind/agia/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [

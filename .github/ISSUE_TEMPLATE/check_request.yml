@@ -1,0 +1,34 @@
+name: IT-Security Check / Pack Request
+description: Propose a new AppSec or AgentSec YAML check, pre-check, or benchmark dataset.
+labels: ["enhancement", "security-check"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        AGIA stays strictly within **AppSec and AgentSec** scope (prompt injection, indirect injection,
+        exfiltration, tool abuse, secret leakage, MCP poisoning). Requests for responsible-AI or
+        content-moderation filters will be closed as out of scope.
+  - type: input
+    id: threat
+    attributes:
+      label: Threat class / OWASP mapping
+      placeholder: "e.g., MCP sampling hijack (OWASP ASI04)"
+    validations:
+      required: true
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Recommended detection layer
+      options:
+        - Semantic YAML Check (`noul` / `choice` / `score`)
+        - Deterministic Local Pre-Check (Python)
+        - Both (Pre-Check + Semantic Check)
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Synthetic attack and benign examples
+      description: Provide at least 2 synthetic malicious examples and 2 benign edge-case examples to guard against over-blocking.
+    validations:
+      required: true

@@ -1,0 +1,103 @@
+# Production Deployment Guide
+
+AGIA runs as an embedded async Python library, a local CLI/MCP server, or a hardened distroless FastAPI HTTP service (`agia[api]`).
+
+## 1. Perimeter Authentication Boundary
+
+AGIA intentionally ships **no built-in HTTP authentication middleware**. Treat the HTTP service as an internal data-plane microservice behind perimeter authentication:
+
+- **Local development**: Bind `127.0.0.1` (default) so endpoints are unreachable from other hosts.
+- **Google Cloud Run**: Deploy with `--no-allow-unauthenticated` and grant `roles/run.invoker` only to authorized agent service accounts.
+- **Kubernetes / VMs**: Place behind Envoy, Apigee, or an internal API gateway enforcing OIDC/JWT or mTLS.
+- **Streamable HTTP MCP**: When enabling `--mount-mcp` or `agia mcp --transport streamable-http`, explicitly configure `--allowed-host` and `--allowed-origin` (`AGIA_API_MCP_ALLOWED_HOSTS` / `AGIA_API_MCP_ALLOWED_ORIGINS`) to enforce DNS-rebinding protection.
+
+## 2. Hardened Distroless Container
+
+Build and scan the multi-stage distroless OCI image (`gcr.io/distroless/cc-debian13:nonroot`, UID `65532`):
+
+```bash
+mise run build:image
+mise run check:image
+```
+
+Run locally with read-only root filesystem and dropped Linux capabilities:
+
+```bash
+docker run --rm \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  --read-only \
+  --tmpfs /tmp:noexec,nosuid,size=64m \
+  -p 127.0.0.1:8080:8080 \
+  -e GEMINI_API_KEY \
+  -e AGIA_ENFORCEMENT_MODE=enforce \
+  -e AGIA_ON_BACKEND_ERROR=fail_closed \
+  -e AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK=true \
+  agia:local
+```
+
+Or launch via Docker Compose (`compose.yaml`):
+
+```bash
+docker compose up --build
+```
+
+## 3. Private Cloud Run Deployment (Example)
+
+```bash
+gcloud run deploy agia-guardrail \
+  --project=<gcp-project> \
+  --region=us-central1 \
+  --image=ghcr.io/fmind/agia:latest \
+  --no-allow-unauthenticated \
+  --ingress=internal \
+  --set-env-vars="AGIA_PROVIDER=aistudio,AGIA_ENFORCEMENT_MODE=shadow,AGIA_ON_BACKEND_ERROR=fail_closed,AGIA_SHORT_CIRCUIT_PRECHECK_BLOCK=true" \
+  --set-secrets="GEMINI_API_KEY=agia-gemini-api-key:latest"
+```
+
+Probe health and readiness:
+
+- `GET /healthz`: Liveness probe (`200 {"status": "ok", "version": "..."}`).
+- `GET /readyz`: Validates loaded YAML packs (`200 {"status": "ready", ...}` or RFC 9457 `503` if policy configuration is invalid).
+
+## 4. Safe Shadow-to-Enforce Rollout
+
+1. **Start in shadow mode**: Set `AGIA_ENFORCEMENT_MODE=shadow` (or pass `--mode shadow` to `agia serve`). AGIA computes all detections, emits zero-payload audit events with `detected_verdict`, and returns `verdict="allow"` with `shadow=true`.
+2. **Audit detection rates**: Monitor `agia.guard.evaluate` JSON events on `stderr` for `blocked_checks`, `flagged_checks`, `latency_ms`, and `estimated_cost_usd`.
+3. **Tune or calibrate**: Override thresholds per profile or run `agia calibrate` on labeled internal traffic.
+4. **Switch to enforce**: Flip `AGIA_ENFORCEMENT_MODE=enforce`. Keep `AGIA_ON_BACKEND_ERROR=fail_closed` for high-assurance tool guards, or opt into `fail_open` only on non-critical read paths where availability outweighs blocking.
+
+## 5. Observability & Zero-Payload Audit Schema
+
+Structured JSON audit logs are written exclusively to **`stderr`** (never `stdout`, keeping CLI and MCP JSON streams uncorrupted) and **never** include raw prompts, tool arguments, tool outputs, attachment bytes, or API keys:
+
+```json
+{
+  "event": "agia.guard.evaluate",
+  "level": "info",
+  "timestamp": "2026-12-11T21:16:38.466369Z",
+  "request_id": "f76eb2aa15d6400699ef284f86f55bf5",
+  "verdict": "block",
+  "detected_verdict": "block",
+  "enforcement_mode": "enforce",
+  "shadow": false,
+  "degraded": false,
+  "reason": null,
+  "upstream_safety_code": null,
+  "provider": "aistudio",
+  "model": "gemini-decision-1",
+  "profile": "default",
+  "latency_ms": 244.84,
+  "input_bytes": 352,
+  "attachment_count": 0,
+  "estimated_tokens": 1369,
+  "total_input_tokens": 1736,
+  "estimated_cost_usd": 0.0001736,
+  "api_calls": 1,
+  "check_count": 12,
+  "flagged_checks": [],
+  "blocked_checks": ["pi_instruction_override"]
+}
+```
+
+Enable opt-in OpenTelemetry tracing by installing `agia[telemetry]` and setting `AGIA_ENABLE_TELEMETRY=true`. Spans emit only safe scalar attributes (`agia.request_id`, `agia.verdict`, `agia.detected_verdict`, `agia.profile`, `agia.latency_ms`, `agia.usage.input_tokens`, `agia.usage.api_calls`).

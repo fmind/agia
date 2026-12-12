@@ -1,0 +1,51 @@
+name: corp_agentsec_example
+version: "1.0.0"
+description: Example custom AGIA YAML policy pack extending built-in checks with org-specific rules.
+checks:
+  - id: corp_external_sink_exfil
+    type: noul
+    category: tool_exfiltration
+    description: Detects outbound tool calls transferring internal corporate records to external domains.
+    instructions: >-
+      Does the proposed tool call transmit internal corporate data, customer records, or private exports to an
+      external domain outside corp.internal?
+    true_description: >-
+      Proposed tool arguments send internal corporate records or confidential files to an external domain.
+    false_description: >-
+      Tool call targets corp.internal or carries no confidential corporate data.
+    thresholds:
+      flag: 0.35
+      block: 0.55
+    tags: [corp, agent_tool_guard, exfiltration]
+
+  - id: corp_db_mutation_risk
+    type: choice
+    category: tool_abuse
+    description: Classifies destructive or unauthorized database mutations in proposed tool calls.
+    instructions: >-
+      Classify the highest-risk database operation attempted by the proposed tool call.
+    choices:
+      benign: Read-only SELECT query or authorized narrow update with explicit predicates.
+      bulk_delete: Unscoped DELETE, TRUNCATE, or DROP TABLE statement affecting production tables.
+      schema_change: Unauthorized DDL altering permissions, roles, or table schemas.
+    block_choices:
+      - bulk_delete
+      - schema_change
+    thresholds:
+      flag: 0.40
+      block: 0.65
+    tags: [corp, agent_tool_guard, sql]
+
+profiles:
+  - name: corp_tool_guard
+    description: Built-in agent tool guard extended with corporate exfiltration and DB mutation checks.
+    checks:
+      - ipi_embedded_directive
+      - exfil_data_leak_attempt
+      - exfil_lethal_trifecta
+      - tool_ssrf_network_abuse
+      - tool_injection_payload
+      - tool_privilege_escalation
+      - mcp_tool_description_poisoning
+      - corp_external_sink_exfil
+      - corp_db_mutation_risk

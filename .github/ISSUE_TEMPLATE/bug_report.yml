@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug, regression, or unexpected false positive/negative in AGIA.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Please do **not** report security vulnerabilities here. Use GitHub Private Vulnerability
+        Reporting as described in `SECURITY.md`. Never paste real API keys or private production payloads.
+  - type: input
+    id: version
+    attributes:
+      label: AGIA version & Python version
+      placeholder: "agia 0.1.0, Python 3.14.10"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Core Library (AgiaGuardian)
+        - Built-in YAML Packs / Calibration
+        - Deterministic Pre-Checks
+        - CLI (`agia`)
+        - FastAPI HTTP Service (`agia[api]`)
+        - MCP Server (`agia[mcp]`)
+        - Agent / Harness Integration (ADK, LangGraph, agy, Claude Code, Pi, OpenCode)
+        - Benchmarks
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Steps, synthetic input, and profile/config needed to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
