@@ -94,6 +94,18 @@ def test_healthz_readyz_and_security_headers():
         assert resp_bad_id.json()["checks_loaded"] > 0
         assert resp_bad_id.headers["x-request-id"] != "bad\nid with spaces"
 
+        # Interactive docs pages get scoped Swagger/ReDoc CSP while API endpoints stay default-src 'none'
+        docs_resp = client.get("/docs")
+        assert docs_resp.status_code == 200
+        assert "https://cdn.jsdelivr.net" in docs_resp.headers["content-security-policy"]
+        redoc_resp = client.get("/redoc")
+        assert redoc_resp.status_code == 200
+        redoc_csp = redoc_resp.headers["content-security-policy"]
+        assert "https://cdn.jsdelivr.net" in redoc_csp
+        assert "https://fonts.googleapis.com" in redoc_csp
+        assert "https://fonts.gstatic.com" in redoc_csp
+        assert "worker-src 'self' blob:" in redoc_csp
+
 
 def test_evaluate_and_evaluate_tool_call_and_list_checks():
     with _build_client() as client:
@@ -190,6 +202,19 @@ def test_optional_mcp_mount_handles_mcp_http_rpc():
         tool_names = {tool["name"] for tool in payload["result"]["tools"]}
         assert "agia_evaluate_text" in tool_names
         assert "agia_evaluate_tool_call" in tool_names
+
+        # Exact /mcp without trailing slash also succeeds directly (no 307 redirect)
+        mcp_no_slash = client.post(
+            "/mcp",
+            headers={
+                "Host": "127.0.0.1:8000",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            follow_redirects=False,
+        )
+        assert mcp_no_slash.status_code == 200
+        assert "agia_evaluate_text" in {tool["name"] for tool in mcp_no_slash.json()["result"]["tools"]}
 
 
 def test_create_app_loads_config_from_env(monkeypatch):

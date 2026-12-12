@@ -8,12 +8,14 @@ from typing import Any, Protocol
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from pydantic import ValidationError
 from starlette.applications import Starlette
 
 from agia import AgiaGuardian, __version__
 from agia.config import AgiaConfig
 from agia.exceptions import AgiaError
-from agia.models import AgentTrace, GuardRequest, GuardResult, ToolCall
+from agia.models import AgentTrace, ConversationMessage, GuardRequest, GuardResult, ToolCall
+from agia.observability import ensure_stderr_logging
 from agia.policy.registry import PolicyRegistry
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
@@ -79,6 +81,7 @@ def create_mcp_server(
     config: AgiaConfig | None = None,
 ) -> MCPServer:
     """Create a typed MCPServer exposing AGIA guardrail evaluation and inspection tools."""
+    ensure_stderr_logging(json_output=True)
     active_guardian: _GuardianProtocol = (
         guardian if guardian is not None else AgiaGuardian(config=config or AgiaConfig.from_env())
     )
@@ -117,25 +120,53 @@ def create_mcp_server(
 
     @server.tool(
         name="agia_evaluate_tool_call",
-        description="Evaluate a proposed agent tool call and optional tool output for exfiltration or abuse.",
+        description=(
+            "Evaluate a proposed agent tool call, optional tool output, and optional prior tool history "
+            "for exfiltration, Lethal Trifecta chains, or tool abuse."
+        ),
         annotations=_READ_ONLY_ANNOTATIONS,
     )
     async def agia_evaluate_tool_call(
         tool_name: str,
         arguments: dict[str, Any] | None = None,
         tool_output: str | None = None,
+        user_prompt: str | None = None,
+        tool_history: list[dict[str, Any]] | None = None,
         profile: str = "agent_tool_guard",
     ) -> dict[str, Any]:
         """Evaluate an agent tool invocation or tool output against AGIA security policies."""
-        call = ToolCall(name=tool_name, arguments=dict(arguments or {}))
-        trace = AgentTrace(proposed_tool_call=call, tool_output=tool_output) if tool_output is not None else None
         try:
+            call = ToolCall(name=tool_name, arguments=dict(arguments or {}))
+            history_calls: list[ToolCall] = []
+            for item in tool_history or []:
+                raw_args = item.get("arguments")
+                if raw_args is not None and not isinstance(raw_args, dict):
+                    msg = "tool_history entry 'arguments' must be a JSON object"
+                    raise ValueError(msg)
+                history_calls.append(
+                    ToolCall(
+                        name=str(item.get("name") or "unknown"),
+                        arguments=dict(raw_args or {}),
+                        output=str(item["output"]) if item.get("output") is not None else None,
+                    )
+                )
+            messages = [ConversationMessage(role="user", content=user_prompt)] if user_prompt else []
+            trace = (
+                AgentTrace(
+                    messages=messages,
+                    tool_history=history_calls,
+                    proposed_tool_call=call,
+                    tool_output=tool_output,
+                )
+                if (tool_output is not None or history_calls or messages)
+                else None
+            )
             result = await active_guardian.evaluate_tool_call(
                 call,
                 trace=trace,
                 profile=profile,
             )
-        except AgiaError as exc:
+        except (AgiaError, ValidationError, TypeError, ValueError) as exc:
             raise ValueError(str(exc)) from exc
         return result.model_dump(mode="json")
 

@@ -254,7 +254,7 @@ class GoogleGenAIDecisionBackend:
 
         api_version = self._config.resolved_api_version
         if self._config.provider == "vertex":
-            project = self._config.project or os.environ.get("GOOGLE_CLOUD_PROJECT")
+            project = self._config.project or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
             if not project:
                 msg = "Vertex AI provider requires ProviderConfig.project or GOOGLE_CLOUD_PROJECT"
                 raise PolicyConfigError(msg)
@@ -268,7 +268,7 @@ class GoogleGenAIDecisionBackend:
             api_key = (
                 self._config.api_key.get_secret_value()
                 if self._config.api_key is not None
-                else os.environ.get("GEMINI_API_KEY")
+                else (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
             )
             if not api_key:
                 msg = "AI Studio provider requires ProviderConfig.api_key or GEMINI_API_KEY"

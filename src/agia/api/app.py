@@ -23,9 +23,20 @@ from agia.exceptions import (
     InputValidationError,
     PolicyConfigError,
 )
+from agia.observability import ensure_stderr_logging
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_DOCS_HTML_PATHS: frozenset[str] = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
+_API_CSP = b"default-src 'none'"
+_DOCS_CSP = (
+    b"default-src 'self'; "
+    b"script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    b"style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    b"img-src 'self' data: https://fastapi.tiangolo.com; "
+    b"font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; "
+    b"worker-src 'self' blob:"
+)
 
 _API_DESCRIPTION = """
 **AGIA** (*AI Guardrail for Intelligent Agents*) evaluates untrusted prompts,
@@ -135,10 +146,12 @@ class SecurityHeadersMiddleware:
                     return
 
                 existing = {k.lower() for k, _ in headers}
+                is_docs_html = path in _DOCS_HTML_PATHS and status_code == 200 and content_type.startswith("text/html")
+                csp_value = _DOCS_CSP if is_docs_html else _API_CSP
                 defaults: tuple[tuple[bytes, bytes], ...] = (
                     (b"x-content-type-options", b"nosniff"),
                     (b"cache-control", b"no-store"),
-                    (b"content-security-policy", b"default-src 'none'"),
+                    (b"content-security-policy", csp_value),
                     (b"x-request-id", request_id.encode("ascii")),
                 )
                 for header_name, header_value in defaults:
@@ -183,11 +196,30 @@ def _default_guardian(config: AgiaConfig | None = None) -> GuardianService:
     return AgiaGuardian(config=config if config is not None else AgiaConfig.from_env())
 
 
+class _McpExactPathMiddleware:
+    """Normalize exact `/mcp` requests to `/mcp/` so Streamable HTTP POST avoids 307 redirects."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") == "/mcp":
+            scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/"}
+        await self._app(scope, receive, send)
+
+
 class _AgiaFastAPI(FastAPI):
     """FastAPI subclass placing SecurityHeadersMiddleware at the outermost ASGI layer."""
 
+    def __init__(self, *args: Any, normalize_mcp_path: bool = False, **kwargs: Any) -> None:
+        self._normalize_mcp_path = normalize_mcp_path
+        super().__init__(*args, **kwargs)
+
     def build_middleware_stack(self) -> ASGIApp:
-        return SecurityHeadersMiddleware(super().build_middleware_stack())
+        app = super().build_middleware_stack()
+        if self._normalize_mcp_path:
+            app = _McpExactPathMiddleware(app)
+        return SecurityHeadersMiddleware(app)
 
 
 def create_app(
@@ -197,6 +229,7 @@ def create_app(
     settings: ApiSettings | None = None,
 ) -> FastAPI:
     """Create and configure the AGIA FastAPI ASGI application."""
+    ensure_stderr_logging(json_output=True)
     api_settings = settings or ApiSettings()
     owns_guardian = guardian is None
     active_guardian = guardian if guardian is not None else _default_guardian(config)
@@ -226,6 +259,7 @@ def create_app(
         docs_url="/docs" if api_settings.docs_enabled else None,
         redoc_url="/redoc" if api_settings.docs_enabled else None,
         lifespan=lifespan,
+        normalize_mcp_path=mcp_server is not None,
     )
     app.state.guardian = active_guardian
     app.state.settings = api_settings

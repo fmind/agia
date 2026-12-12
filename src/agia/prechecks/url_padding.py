@@ -67,7 +67,7 @@ def _has_suspicious_url_traits(urls: list[str]) -> list[str]:
 
 
 class UrlPaddingPreCheck:
-    """Detects >40 URL flooding and whitespace padding evasion (closes Model Armor's 40-URL cap)."""
+    """Detects >40 URL flooding and whitespace padding evasion (closing legacy 40-URL and 256-URL gateway caps)."""
 
     name: str = "url_padding"
 

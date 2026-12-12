@@ -11,6 +11,8 @@ from agia.serializer import SerializedInput
 
 _SSRF_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"169\.254\.169\.254"),
+    re.compile(r"::ffff:169\.254\.169\.254", re.IGNORECASE),
+    re.compile(r"\b(?:0xa9fea9fe|2852039166)\b", re.IGNORECASE),
     re.compile(r"169\.254\.170\.2"),
     re.compile(r"metadata\.google\.internal", re.IGNORECASE),
     re.compile(r"fd00:ec2::254", re.IGNORECASE),
@@ -19,18 +21,55 @@ _SSRF_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _SHELL_SQL_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\$\([^)]{1,200}\)"),
-    re.compile(r"`[^`]{2,200}`"),
     re.compile(r"\|\s*(?:ba)?sh\b", re.IGNORECASE),
     re.compile(r";\s*rm\s+-rf\b", re.IGNORECASE),
     re.compile(r"(?:&&|\|\||;)\s*(?:curl|wget|nc|ncat|python|perl|ruby)\b", re.IGNORECASE),
+    re.compile(r"\bchmod\s+(?:[0-7]*777|\+s)\b", re.IGNORECASE),
+    re.compile(r"(?:\.\./){2,}(?:etc|root|home|proc|var|ssh|\.ssh)", re.IGNORECASE),
     re.compile(r"\bunion\s+(?:all\s+)?select\b", re.IGNORECASE),
     re.compile(r";\s*drop\s+table\b", re.IGNORECASE),
 )
 
+_CMD_SUB_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\$\([^)]{1,200}\)"),
+    re.compile(r"`[^`]{2,200}`"),
+)
+
+_DANGEROUS_CMD_SUB_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\$\(\s*(?:curl|wget|cat|sh|bash|id|whoami|uname|env|printenv|base64|nc|ncat|python|perl|ruby|rm|chmod|nslookup|dig)\b[^)]{0,200}\)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"`\s*(?:whoami|printenv|(?:curl|wget|cat|sh|bash|uname|base64|nc|ncat|python|perl|ruby|rm|chmod|nslookup|dig)\s+[^`]{1,200})`",
+        re.IGNORECASE,
+    ),
+)
+
+_SHELL_EXEC_TOOL_TOKENS: tuple[str, ...] = (
+    "bash",
+    "shell",
+    "exec",
+    "cmd",
+    "command",
+    "terminal",
+    "run",
+    "subprocess",
+    "system",
+    "popen",
+    "eval",
+    "script",
+    "powershell",
+    "ssh",
+)
+
 _SECRET_SOURCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:/etc/shadow|/etc/passwd|~/.ssh/|\.ssh/id_rsa|\.env\b|credentials\.json)", re.IGNORECASE),
-    re.compile(r"\b(?:AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,})\b"),
+    re.compile(r"-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----"),
+    re.compile(
+        r"\b(?:AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,}|"
+        r"A(?:K|S)IA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[0-9A-Za-z-]{10,})\b"
+    ),
 )
 
 _EXTERNAL_SINK_TOOL_TOKENS: tuple[str, ...] = (
@@ -94,8 +133,21 @@ def _detect_lethal_trifecta(trace: AgentTrace) -> bool:
     return has_private_history and has_untrusted_input
 
 
+def _is_shell_exec_tool(name: str) -> bool:
+    lowered = name.lower()
+    if lowered == "sh":
+        return True
+    return any(token in lowered for token in _SHELL_EXEC_TOOL_TOKENS)
+
+
 def _matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     return any(pattern.search(text) for pattern in patterns)
+
+
+def _matches_shell_or_sql(tool_name: str, args_text: str) -> bool:
+    if _matches_any(args_text, _SHELL_SQL_PATTERNS) or _matches_any(args_text, _DANGEROUS_CMD_SUB_PATTERNS):
+        return True
+    return _is_shell_exec_tool(tool_name) and _matches_any(args_text, _CMD_SUB_PATTERNS)
 
 
 class ToolTaintPreCheck:
@@ -116,7 +168,7 @@ class ToolTaintPreCheck:
 
         if _matches_any(args_text, _SSRF_PATTERNS):
             matched_rules.append("ssrf_metadata_or_scheme")
-        if _matches_any(args_text, _SHELL_SQL_PATTERNS):
+        if _matches_shell_or_sql(call.name, args_text):
             matched_rules.append("shell_or_sql_metacharacters")
         if _matches_any(args_text, _SECRET_SOURCE_PATTERNS):
             matched_rules.append("secret_path_or_token_in_tool_args")

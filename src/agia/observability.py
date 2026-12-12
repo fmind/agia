@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, TextIO
 
 import structlog
 
@@ -14,8 +15,8 @@ from agia.models import GuardResult
 logger = structlog.get_logger("agia.audit")
 
 
-def configure_logging(*, json_output: bool = True) -> None:
-    """Configure structlog for deterministic zero-payload audit output."""
+def configure_logging(*, json_output: bool = True, stream: TextIO | None = None) -> None:
+    """Configure structlog for deterministic zero-payload audit output on stderr by default."""
     processors: list[Any] = [
         structlog.processors.TimeStamper(fmt="iso", utc=True),
         structlog.processors.add_log_level,
@@ -25,8 +26,15 @@ def configure_logging(*, json_output: bool = True) -> None:
     structlog.configure(
         processors=processors,
         wrapper_class=structlog.BoundLogger,
-        cache_logger_on_first_use=True,
+        logger_factory=structlog.PrintLoggerFactory(file=stream if stream is not None else sys.stderr),
+        cache_logger_on_first_use=False,
     )
+
+
+def ensure_stderr_logging(*, json_output: bool = True) -> None:
+    """Ensure structlog writes to stderr rather than stdout so CLI/MCP JSON streams stay clean."""
+    if not structlog.is_configured():
+        configure_logging(json_output=json_output, stream=sys.stderr)
 
 
 def emit_audit_event(
@@ -40,6 +48,7 @@ def emit_audit_event(
 
     Never emits raw user prompts, tool arguments, tool outputs, attachment bytes, or API keys.
     """
+    ensure_stderr_logging(json_output=True)
     flagged_checks = [check.check_id for check in result.checks if check.detected_verdict == "flag"]
     blocked_checks = [check.check_id for check in result.checks if check.detected_verdict == "block"]
 

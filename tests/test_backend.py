@@ -303,7 +303,9 @@ async def test_backend_raises_unavailable_when_retries_exhausted() -> None:
 
 async def test_backend_missing_credentials_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GCP_PROJECT", raising=False)
 
     ai_backend = GoogleGenAIDecisionBackend(ProviderConfig(provider="aistudio"))
     with pytest.raises(PolicyConfigError, match="GEMINI_API_KEY"):
@@ -318,3 +320,35 @@ async def test_backend_missing_credentials_fail_closed(monkeypatch: pytest.Monke
             input_blocks=[{"type": "text", "text": "hi\n"}],
             questions={"q_noul": _sample_questions()["q_noul"]},
         )
+
+    # GOOGLE_API_KEY and GCP_PROJECT fallbacks resolve cleanly through public evaluate()
+    import agia.backend.google_genai as genai_mod
+
+    captured_kwargs: list[dict[str, Any]] = []
+
+    def _fake_client_factory(**kwargs: Any) -> _FakeGenAIClient:
+        captured_kwargs.append(kwargs)
+        return _FakeGenAIClient(
+            [_FakeRawResponse(answers={"q_noul": {"type": "noul", "noul": 0.1, "confidence": 0.9}})]
+        )
+
+    monkeypatch.setattr(genai_mod.genai, "Client", _fake_client_factory)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-fallback-key")
+    fallback_backend = GoogleGenAIDecisionBackend(ProviderConfig(provider="aistudio"))
+    resp_ai = await fallback_backend.evaluate(
+        input_blocks=[{"type": "text", "text": "hi\n"}],
+        questions={"q_noul": _sample_questions()["q_noul"]},
+    )
+    assert resp_ai.answers["q_noul"].noul == 0.1
+    assert captured_kwargs[-1]["api_key"] == "test-fallback-key"
+    await fallback_backend.aclose()
+
+    monkeypatch.setenv("GCP_PROJECT", "fallback-gcp-proj")
+    vertex_fallback = GoogleGenAIDecisionBackend(ProviderConfig(provider="vertex"))
+    resp_vx = await vertex_fallback.evaluate(
+        input_blocks=[{"type": "text", "text": "hi\n"}],
+        questions={"q_noul": _sample_questions()["q_noul"]},
+    )
+    assert resp_vx.answers["q_noul"].noul == 0.1
+    assert captured_kwargs[-1]["project"] == "fallback-gcp-proj"
+    await vertex_fallback.aclose()
