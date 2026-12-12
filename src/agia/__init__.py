@@ -47,7 +47,7 @@ from agia.policy.schema import CheckDefinition, PolicyPack, ProfileDefinition, T
 from agia.prechecks import PreCheck, PreCheckFinding, PreCheckRegistry
 from agia.serializer import SerializedInput, serialize_request
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "COST_PER_MILLION_INPUT_TOKENS_USD",
