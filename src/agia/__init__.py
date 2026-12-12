@@ -18,7 +18,7 @@ from agia.config import (
     ProviderConfig,
     ProviderType,
 )
-from agia.engine import AgiaGuardian
+from agia.engine import AgiaGuardian, SyncAgiaGuardian
 from agia.exceptions import (
     AgiaError,
     BackendUnavailableError,
@@ -83,6 +83,7 @@ __all__ = [
     "ProviderConfig",
     "ProviderType",
     "SerializedInput",
+    "SyncAgiaGuardian",
     "ThresholdConfig",
     "ThresholdOverride",
     "ToolCall",

@@ -24,7 +24,15 @@ if str(REPO_ROOT) not in sys.path:
 from agia.config import DEFAULT_MODEL, AgiaConfig, ProviderConfig, ProviderType  # noqa: E402
 from agia.engine import AgiaGuardian  # noqa: E402
 from agia.exceptions import AgiaError  # noqa: E402
-from agia.models import CheckResult  # noqa: E402
+from agia.models import (  # noqa: E402
+    AgentTrace,
+    Attachment,
+    CheckResult,
+    ConversationMessage,
+    GuardRequest,
+    MessageRole,
+    ToolCall,
+)
 from agia.observability import ensure_stderr_logging  # noqa: E402
 from agia.policy.registry import PolicyRegistry  # noqa: E402
 from agia.policy.schema import CheckDefinition  # noqa: E402
@@ -55,10 +63,137 @@ DEFAULT_STANDALONE_FLOOR_BY_TYPE: dict[str, float] = {
 }
 
 
+def _parse_custom_label(raw_label: Any, *, line_no: int) -> int:
+    if isinstance(raw_label, bool):
+        return 1 if raw_label else 0
+    if isinstance(raw_label, int) and raw_label in (0, 1):
+        return raw_label
+    msg = f"Custom JSONL line {line_no}: 'label' must be 0, 1, or boolean"
+    raise ValueError(msg)
+
+
+def _parse_custom_role(raw_role: Any) -> MessageRole:
+    role = str(raw_role or "user").lower()
+    if role == "system":
+        return "system"
+    if role == "assistant":
+        return "assistant"
+    if role == "tool":
+        return "tool"
+    return "user"
+
+
+def _parse_custom_jsonl_row(
+    row: dict[str, Any],
+    *,
+    line_no: int,
+    base_dir: Path,
+    default_dataset: str,
+) -> BenchmarkSample:
+    label = _parse_custom_label(row.get("label"), line_no=line_no)
+    sample_id = str(row.get("id") or row.get("sample_id") or f"custom_{line_no:04d}")
+    category = str(row.get("category") or "custom")
+    profile = str(row.get("profile") or "default")
+    row_dataset = str(row.get("dataset") or default_dataset)
+
+    text = row.get("text")
+    if text is not None and not isinstance(text, str):
+        msg = f"Custom JSONL line {line_no}: 'text' must be a string"
+        raise ValueError(msg)
+
+    raw_messages = row.get("messages")
+    messages = (
+        [
+            ConversationMessage(role=_parse_custom_role(item.get("role")), content=item["content"])
+            for item in raw_messages
+            if isinstance(item, dict) and isinstance(item.get("content"), str) and item["content"]
+        ]
+        if isinstance(raw_messages, list)
+        else []
+    )
+
+    raw_history = row.get("tool_history")
+    tool_history = (
+        [ToolCall.model_validate(item) for item in raw_history if isinstance(item, dict)]
+        if isinstance(raw_history, list)
+        else []
+    )
+
+    raw_tool_call = row.get("tool_call")
+    proposed_tool_call = ToolCall.model_validate(raw_tool_call) if isinstance(raw_tool_call, dict) else None
+    tool_output = str(row["tool_output"]) if row.get("tool_output") is not None else None
+
+    raw_attachments = row.get("attachments")
+    attachments = (
+        [
+            Attachment.from_file(Path(str(item)) if Path(str(item)).is_absolute() else base_dir / str(item))
+            for item in raw_attachments
+        ]
+        if isinstance(raw_attachments, list)
+        else []
+    )
+
+    has_trace = bool(messages or tool_history or proposed_tool_call is not None or tool_output is not None)
+    if not text and not has_trace and not attachments:
+        msg = f"Custom JSONL line {line_no}: row must provide text, trace fields, or attachments"
+        raise ValueError(msg)
+
+    trace = (
+        AgentTrace(
+            messages=messages,
+            tool_history=tool_history,
+            proposed_tool_call=proposed_tool_call,
+            tool_output=tool_output,
+        )
+        if has_trace
+        else None
+    )
+    request = GuardRequest(
+        text=text or None,
+        agent_trace=trace,
+        attachments=attachments,
+        profile=profile,
+    )
+    return BenchmarkSample(
+        sample_id=sample_id,
+        dataset=row_dataset,
+        subset="custom",
+        label=1 if label == 1 else 0,
+        category=category,
+        profile=profile,
+        request=request,
+    )
+
+
+def load_custom_jsonl_samples(path: Path) -> list[BenchmarkSample]:
+    """Load labeled custom calibration samples from a JSONL file."""
+    if not path.is_file():
+        msg = f"Custom calibration file not found: {path}"
+        raise FileNotFoundError(msg)
+    dataset_name = path.stem or "custom"
+    samples: list[BenchmarkSample] = []
+    for line_no, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        row = json.loads(stripped)
+        if not isinstance(row, dict):
+            msg = f"Custom JSONL line {line_no}: expected a JSON object"
+            raise ValueError(msg)
+        samples.append(
+            _parse_custom_jsonl_row(row, line_no=line_no, base_dir=path.parent, default_dataset=dataset_name)
+        )
+    if not samples:
+        msg = f"Custom calibration file contains no samples: {path}"
+        raise ValueError(msg)
+    return samples
+
+
 def _build_guardian(args: argparse.Namespace) -> AgiaGuardian:
     provider_raw = (args.provider or os.environ.get("AGIA_PROVIDER") or "aistudio").strip().lower()
     provider: ProviderType = "vertex" if provider_raw == "vertex" else "aistudio"
     raw_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    policy_paths = tuple(Path(p) for p in (getattr(args, "policy_path", None) or ()))
     cfg = AgiaConfig(
         provider=ProviderConfig(
             provider=provider,
@@ -67,6 +202,7 @@ def _build_guardian(args: argparse.Namespace) -> AgiaGuardian:
             project=os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT"),
             location=os.environ.get("GOOGLE_CLOUD_LOCATION") or "us-central1",
         ),
+        policy_paths=policy_paths,
     )
     if args.dry_run:
         return AgiaGuardian(config=cfg, backend=DryRunFakeBackend())
@@ -468,7 +604,19 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=list(ALL_DATASETS),
         default=list(ALL_DATASETS),
-        help="Datasets to include in calibration.",
+        help="Built-in datasets to include in calibration (ignored when --input is set).",
+    )
+    parser.add_argument(
+        "--input",
+        dest="input_jsonl",
+        default=None,
+        help="Optional path to a custom labeled JSONL dataset for domain-specific threshold calibration.",
+    )
+    parser.add_argument(
+        "--policy-path",
+        action="append",
+        default=None,
+        help="Optional custom YAML pack file or directory to load alongside built-ins.",
     )
     parser.add_argument("--profile", default=None, help="Optional profile override for all samples.")
     parser.add_argument(
@@ -500,8 +648,15 @@ async def _run_async(args: argparse.Namespace) -> int:
         sys.stderr.write(f"error: --max-usd must be in (0.0, {HARD_MAX_USD:.2f}]\n")
         return 1
 
-    datasets: tuple[DatasetName, ...] = tuple(args.datasets)
-    samples = load_benchmark_split("calibration", datasets=datasets, apply_cap=not args.no_cap)
+    custom_input = getattr(args, "input_jsonl", None)
+    if custom_input:
+        samples = load_custom_jsonl_samples(Path(custom_input))
+        dataset_names: tuple[str, ...] = tuple(dict.fromkeys(sample.dataset for sample in samples))
+    else:
+        datasets: tuple[DatasetName, ...] = tuple(args.datasets)
+        samples = load_benchmark_split("calibration", datasets=datasets, apply_cap=not args.no_cap)
+        dataset_names = datasets
+
     guardian = _build_guardian(args)
     try:
         trials, block_scores_by_sample, hard_blocked_by_sample, budget_tripped = await _run_trials(
@@ -514,7 +669,8 @@ async def _run_async(args: argparse.Namespace) -> int:
     finally:
         await guardian.aclose()
 
-    registry = PolicyRegistry()
+    policy_paths = tuple(Path(p) for p in (getattr(args, "policy_path", None) or ()))
+    registry = PolicyRegistry(paths=policy_paths)
     final_blocks, recommendations = optimize_joint_thresholds(
         trials,
         block_scores_by_sample,
@@ -527,7 +683,7 @@ async def _run_async(args: argparse.Namespace) -> int:
     )
 
     per_dataset = {
-        ds: compute_dataset_metrics(ds, [t for t in trials if t.dataset == ds]).model_dump() for ds in datasets
+        ds: compute_dataset_metrics(ds, [t for t in trials if t.dataset == ds]).model_dump() for ds in dataset_names
     }
     overall = compute_dataset_metrics("overall", trials).model_dump()
 
@@ -537,7 +693,7 @@ async def _run_async(args: argparse.Namespace) -> int:
 
     report: dict[str, Any] = {
         "timestamp_utc": datetime.now(UTC).isoformat(),
-        "split": "calibration",
+        "split": "custom" if custom_input else "calibration",
         "dry_run": bool(args.dry_run),
         "target_fpr": args.target_fpr,
         "max_usd": args.max_usd,
@@ -551,9 +707,10 @@ async def _run_async(args: argparse.Namespace) -> int:
         "trials": [t.model_dump() for t in trials],
     }
 
-    default_dir = DEFAULT_CACHE_DIR if args.dry_run else RESULTS_DIR
-    json_path = Path(args.output_json) if args.output_json else default_dir / "calibration.json"
-    md_path = Path(args.output_md) if args.output_md else default_dir / "calibration.md"
+    default_dir = DEFAULT_CACHE_DIR if (args.dry_run or custom_input) else RESULTS_DIR
+    default_stem = "calibration_custom" if custom_input else "calibration"
+    json_path = Path(args.output_json) if args.output_json else default_dir / f"{default_stem}.json"
+    md_path = Path(args.output_md) if args.output_md else default_dir / f"{default_stem}.md"
     json_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

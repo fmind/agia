@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Self, TypeVar
 
 from agia.backend.base import DecisionBackend
 from agia.backend.google_genai import GoogleGenAIDecisionBackend
@@ -503,3 +504,146 @@ class AgiaGuardian:
             request_id=request_id,
         )
         return await self.evaluate(request)
+
+
+_T = TypeVar("_T")
+
+
+class SyncAgiaGuardian:
+    """Thread-safe synchronous facade over `AgiaGuardian` backed by a private event-loop thread.
+
+    Safe to call from plain scripts, WSGI apps (Flask/Django), and interactive notebooks
+    even when the caller thread already has a running asyncio event loop.
+    """
+
+    def __init__(
+        self,
+        *,
+        config: AgiaConfig | None = None,
+        registry: PolicyRegistry | None = None,
+        backend: DecisionBackend | None = None,
+        prechecks: PreCheckRegistry | None = None,
+    ) -> None:
+        self._guardian = AgiaGuardian(
+            config=config,
+            registry=registry,
+            backend=backend,
+            prechecks=prechecks,
+        )
+        self._loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self._closed = False
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run_loop, name="agia-sync-loop", daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=5.0)
+
+    def _run_loop(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        self._ready.set()
+        self._loop.run_forever()
+
+    def _submit(self, coro: Coroutine[Any, Any, _T]) -> _T:
+        with self._lock:
+            if self._closed:
+                coro.close()
+                msg = "SyncAgiaGuardian is closed"
+                raise RuntimeError(msg)
+            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return future.result()
+
+    @property
+    def config(self) -> AgiaConfig:
+        """Return immutable AGIA runtime configuration."""
+        return self._guardian.config
+
+    @property
+    def registry(self) -> PolicyRegistry:
+        """Return loaded policy registry."""
+        return self._guardian.registry
+
+    def close(self) -> None:
+        """Close underlying async resources and stop the background event loop."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            close_future = asyncio.run_coroutine_threadsafe(self._guardian.aclose(), self._loop)
+        try:
+            close_future.result(timeout=10.0)
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=5.0)
+            self._loop.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def evaluate(self, request: GuardRequest) -> GuardResult:
+        """Synchronously evaluate a GuardRequest."""
+        return self._submit(self._guardian.evaluate(request))
+
+    def evaluate_text(
+        self,
+        text: str,
+        *,
+        attachments: Sequence[Attachment] | None = None,
+        profile: str | None = None,
+        checks: list[str] | None = None,
+        enforcement_mode: EnforcementMode | None = None,
+        threshold_overrides: dict[str, ThresholdOverride] | None = None,
+        request_id: str | None = None,
+    ) -> GuardResult:
+        """Synchronously evaluate plain text and optional multimodal attachments."""
+        return self._submit(
+            self._guardian.evaluate_text(
+                text,
+                attachments=attachments,
+                profile=profile,
+                checks=checks,
+                enforcement_mode=enforcement_mode,
+                threshold_overrides=threshold_overrides,
+                request_id=request_id,
+            )
+        )
+
+    def evaluate_batch(
+        self,
+        requests: Sequence[GuardRequest],
+        *,
+        max_concurrency: int = 8,
+    ) -> list[GuardResult]:
+        """Synchronously evaluate multiple GuardRequest items with bounded concurrency."""
+        return self._submit(self._guardian.evaluate_batch(requests, max_concurrency=max_concurrency))
+
+    def evaluate_tool_call(
+        self,
+        tool_call: ToolCall,
+        *,
+        trace: AgentTrace | None = None,
+        profile: str = "agent_tool_guard",
+        checks: list[str] | None = None,
+        enforcement_mode: EnforcementMode | None = None,
+        threshold_overrides: dict[str, ThresholdOverride] | None = None,
+        request_id: str | None = None,
+    ) -> GuardResult:
+        """Synchronously evaluate a proposed agent tool call with optional trace context."""
+        return self._submit(
+            self._guardian.evaluate_tool_call(
+                tool_call,
+                trace=trace,
+                profile=profile,
+                checks=checks,
+                enforcement_mode=enforcement_mode,
+                threshold_overrides=threshold_overrides,
+                request_id=request_id,
+            )
+        )

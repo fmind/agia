@@ -457,3 +457,56 @@ def test_library_evaluate_emits_audit_logs_to_stderr_never_stdout() -> None:
     assert proc.returncode == 0
     assert proc.stdout == ""
     assert "agia.guard.evaluate" in proc.stderr
+
+
+def test_sync_guardian_context_manager_methods_and_closed_guard() -> None:
+    from agia import SyncAgiaGuardian
+
+    backend = _FakeDecisionBackend()
+    with SyncAgiaGuardian(config=AgiaConfig(), backend=backend) as guard:
+        assert guard.config.default_profile == "default"
+        assert len(guard.registry.list_checks()) == 14
+
+        text_res = guard.evaluate_text("Hello safe sync prompt")
+        assert text_res.verdict == "allow"
+
+        # Deterministic precheck block works cleanly through SyncAgiaGuardian.evaluate.
+        blk_res = guard.evaluate(
+            GuardRequest(
+                agent_trace=AgentTrace(
+                    proposed_tool_call=ToolCall(
+                        name="http_get",
+                        arguments={"url": "http://169.254.169.254/latest/meta-data/"},
+                    )
+                )
+            )
+        )
+        assert blk_res.verdict == "block"
+
+        tool_res = guard.evaluate_tool_call(ToolCall(name="http_get", arguments={"url": "https://example.com"}))
+        assert tool_res.verdict == "allow"
+
+        batch_res = guard.evaluate_batch(
+            [
+                GuardRequest(text="Safe 1", request_id="s1"),
+                GuardRequest(text="Safe 2", request_id="s2"),
+            ],
+            max_concurrency=2,
+        )
+        assert [r.request_id for r in batch_res] == ["s1", "s2"]
+        assert [r.verdict for r in batch_res] == ["allow", "allow"]
+
+    assert backend.closed is True
+
+    # Idempotent close and clear error when reused after close.
+    guard.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        guard.evaluate_text("after close")
+
+
+async def test_sync_guardian_works_inside_running_event_loop() -> None:
+    from agia import SyncAgiaGuardian
+
+    with SyncAgiaGuardian(config=AgiaConfig(), backend=_FakeDecisionBackend()) as guard:
+        result = guard.evaluate_text("Safe call from running loop")
+        assert result.verdict == "allow"

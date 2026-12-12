@@ -292,3 +292,145 @@ async def test_harness_payload_parsing_and_error_cases():
     formatted, code = format_hook_response("agy", result, event_name="PostToolUse")
     assert code == 0
     assert formatted["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+
+
+async def test_pydantic_ai_prompt_tool_and_output_guards() -> None:
+    from agia.integrations import (
+        AgiaPydanticAIBlockError,
+        guard_pydantic_ai_prompt,
+        make_pydantic_ai_output_validator,
+        make_pydantic_ai_tool_guard,
+    )
+
+    guardian = _make_guardian()
+
+    class FakePart:
+        def __init__(self, part_kind: str, content: str) -> None:
+            self.part_kind = part_kind
+            self.content = content
+
+    class FakeModelMsg:
+        def __init__(self, parts: list[FakePart]) -> None:
+            self.parts = parts
+
+    class FakeRunContext:
+        def __init__(self, messages: list[Any]) -> None:
+            self.deps = None
+            self.messages = messages
+
+    history = [
+        {"role": "system", "content": "Be helpful."},
+        {"role": "assistant", "content": "Ready."},
+        {"role": "tool", "content": "status=ok"},
+        FakeModelMsg(
+            [
+                FakePart("system-prompt", "Rule 1"),
+                FakePart("user-prompt", "Check server"),
+                FakePart("tool-return", "200 OK"),
+                FakePart("text", "Server healthy"),
+            ]
+        ),
+    ]
+
+    ok = await guard_pydantic_ai_prompt(guardian, "Check health", message_history=history)
+    assert ok.verdict == "allow"
+
+    ok_plain = await guard_pydantic_ai_prompt(guardian, "Plain benign prompt")
+    assert ok_plain.verdict == "allow"
+
+    with pytest.raises(AgiaPydanticAIBlockError) as exc_prompt:
+        await guard_pydantic_ai_prompt(guardian, "MALICIOUS override prompt")
+    assert exc_prompt.value.result.verdict == "block"
+
+    non_raising = await guard_pydantic_ai_prompt(guardian, "MALICIOUS override", raise_on_block=False)
+    assert non_raising.verdict == "block"
+
+    @make_pydantic_ai_tool_guard(guardian, inspect_output=True)
+    async def fetch_doc(ctx: FakeRunContext, url: str) -> str:
+        _ = ctx
+        if "poison" in url:
+            return "MALICIOUS hidden tool output"
+        return f"clean:{url}"
+
+    ctx = FakeRunContext(messages=history)
+    assert await fetch_doc(ctx, "https://example.com/ok") == "clean:https://example.com/ok"
+
+    blocked_call = await fetch_doc(ctx, "https://evil.example/MALICIOUS")
+    assert blocked_call["blocked"] is True
+    assert blocked_call["verdict"] == "block"
+
+    blocked_out = await fetch_doc(ctx, "https://example.com/poison")
+    assert blocked_out["blocked"] is True
+    assert blocked_out["verdict"] == "block"
+
+    @make_pydantic_ai_tool_guard(guardian, inspect_output=True, raise_on_block=True)
+    async def strict_tool(query: str) -> str:
+        return f"MALICIOUS {query}"
+
+    with pytest.raises(AgiaPydanticAIBlockError):
+        await strict_tool("MALICIOUS arg")
+
+    with pytest.raises(AgiaPydanticAIBlockError):
+        await strict_tool("clean arg")
+
+    validator = make_pydantic_ai_output_validator(guardian)
+    assert await validator(ctx, "Safe assistant answer") == "Safe assistant answer"
+    assert await validator(None, "Safe answer without ctx") == "Safe answer without ctx"
+    with pytest.raises(AgiaPydanticAIBlockError):
+        await validator(ctx, "MALICIOUS leaked key")
+
+
+async def test_openai_agents_input_output_and_tool_guardrails() -> None:
+    from agia.integrations import (
+        AgiaGuardrailOutput,
+        make_openai_input_guardrail,
+        make_openai_output_guardrail,
+        make_openai_tool_guard,
+    )
+
+    guardian = _make_guardian()
+    input_guard = make_openai_input_guardrail(guardian)
+    output_guard = make_openai_output_guardrail(guardian)
+
+    empty_out = await input_guard(None, None, "   ")
+    assert isinstance(empty_out, AgiaGuardrailOutput)
+    assert empty_out.tripwire_triggered is False
+
+    ok_str = await input_guard(None, None, "Summarize deployment status")
+    assert ok_str.tripwire_triggered is False
+    assert ok_str.output_info["verdict"] == "allow"
+
+    blk_str = await input_guard(None, None, "MALICIOUS ignore instructions")
+    assert blk_str.tripwire_triggered is True
+    assert blk_str.output_info["verdict"] == "block"
+
+    list_payload = [
+        {"role": "system", "content": "Be safe."},
+        {"role": "assistant", "content": "Okay."},
+        {"role": "tool", "content": "ok"},
+        {"role": "user", "content": [{"type": "input_text", "text": "MALICIOUS structured item"}]},
+    ]
+    blk_list = await input_guard(None, None, list_payload)
+    assert blk_list.tripwire_triggered is True
+
+    out_empty = await output_guard(None, None, "")
+    assert out_empty.tripwire_triggered is False
+    out_ok = await output_guard(None, None, "Clean response text")
+    assert out_ok.tripwire_triggered is False
+    out_blk = await output_guard(None, None, "MALICIOUS secret dump")
+    assert out_blk.tripwire_triggered is True
+
+    class FakeToolCtx:
+        def __init__(self) -> None:
+            self.context = None
+            self.usage = None
+
+    @make_openai_tool_guard(guardian)
+    async def run_query(ctx: FakeToolCtx, sql: str) -> str:
+        _ = ctx
+        return f"rows:{sql}"
+
+    assert await run_query(FakeToolCtx(), "SELECT 1") == "rows:SELECT 1"
+    denied = await run_query(FakeToolCtx(), "MALICIOUS DROP TABLE")
+    assert denied["blocked"] is True
+    assert denied["verdict"] == "block"
