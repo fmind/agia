@@ -2,8 +2,20 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 import pytest
 from playwright.sync_api import ConsoleMessage, Page, Response, expect
+
+
+def _csp_hosts(csp: str) -> set[str]:
+    hosts: set[str] = set()
+    for token in csp.replace(";", " ").split():
+        if token.startswith("https://"):
+            host = urlparse(token).hostname
+            if host:
+                hosts.add(host)
+    return hosts
 
 
 def _is_csp_console_error(msg: ConsoleMessage) -> bool:
@@ -31,7 +43,7 @@ def test_swagger_docs_renders_and_executes_healthz_without_csp_errors(page: Page
     response = page.goto(f"{live_docs_server}/docs", wait_until="networkidle")
     assert response is not None
     assert response.status == 200
-    assert "cdn.jsdelivr.net" in (response.headers.get("content-security-policy") or "")
+    assert "cdn.jsdelivr.net" in _csp_hosts(response.headers.get("content-security-policy") or "")
 
     # Swagger UI renders the OpenAPI title and core routes.
     expect(page.locator(".swagger-ui .title")).to_contain_text("AGIA")
@@ -76,8 +88,9 @@ def test_redoc_renders_and_search_worker_runs_without_csp_errors(page: Page, liv
     assert response is not None
     assert response.status == 200
     csp = response.headers.get("content-security-policy") or ""
-    assert "fonts.googleapis.com" in csp
-    assert "fonts.gstatic.com" in csp
+    csp_hosts = _csp_hosts(csp)
+    assert "fonts.googleapis.com" in csp_hosts
+    assert "fonts.gstatic.com" in csp_hosts
     assert "worker-src 'self' blob:" in csp
 
     # ReDoc renders OpenAPI schema title and endpoints.

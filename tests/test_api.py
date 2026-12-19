@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 import structlog
 from fastapi.testclient import TestClient
@@ -21,6 +22,16 @@ def _build_client(*, mode: str = "normal", max_body_size: int = 2_097_152, mount
         settings=ApiSettings(max_body_size=max_body_size, mount_mcp=mount_mcp),
     )
     return TestClient(app, base_url="http://127.0.0.1:8000", raise_server_exceptions=False)
+
+
+def _csp_hosts(csp: str) -> set[str]:
+    hosts: set[str] = set()
+    for token in csp.replace(";", " ").split():
+        if token.startswith("https://"):
+            host = urlparse(token).hostname
+            if host:
+                hosts.add(host)
+    return hosts
 
 
 def test_healthz_readyz_and_security_headers():
@@ -43,13 +54,14 @@ def test_healthz_readyz_and_security_headers():
         # Interactive docs pages get scoped Swagger/ReDoc CSP while API endpoints stay default-src 'none'
         docs_resp = client.get("/docs")
         assert docs_resp.status_code == 200
-        assert "https://cdn.jsdelivr.net" in docs_resp.headers["content-security-policy"]
+        assert "cdn.jsdelivr.net" in _csp_hosts(docs_resp.headers["content-security-policy"])
         redoc_resp = client.get("/redoc")
         assert redoc_resp.status_code == 200
         redoc_csp = redoc_resp.headers["content-security-policy"]
-        assert "https://cdn.jsdelivr.net" in redoc_csp
-        assert "https://fonts.googleapis.com" in redoc_csp
-        assert "https://fonts.gstatic.com" in redoc_csp
+        redoc_hosts = _csp_hosts(redoc_csp)
+        assert "cdn.jsdelivr.net" in redoc_hosts
+        assert "fonts.googleapis.com" in redoc_hosts
+        assert "fonts.gstatic.com" in redoc_hosts
         assert "worker-src 'self' blob:" in redoc_csp
 
 
